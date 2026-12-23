@@ -23,4 +23,10 @@ static inline float quintic_smoothstep(float t) {
     return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
 }
 
+// Cubic smoothstep: zero velocity at both endpoints, peak rate 1.5 (the
+// quintic's is 1.875).
+static inline float cubic_smoothstep(float t) {
+    return t * t * (3.0f - 2.0f * t);
+}
+
 #endif // HEX_LOCOMOTION_MOTION_MATH_H

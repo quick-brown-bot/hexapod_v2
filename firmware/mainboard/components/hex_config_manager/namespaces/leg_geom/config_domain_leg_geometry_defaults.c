@@ -14,10 +14,14 @@ void config_load_leg_geometry_defaults(leg_geometry_config_t* config) {
     const float default_len_femur = 0.080f; // this hexapod version's actual femur length
     const float default_len_tibia = 0.127f;
 
-    const float x_off_front = 0.07f;   // body-frame X half-spread front/rear (was 0.08)
-    const float x_off_rear = -0.07f;
-    const float y_off_left = 0.11f;    // body-frame Y half-spread left/right (was 0.05)
-    const float y_off_right = -0.11f;
+    // Coxa axis positions measured in hardware/models/hexapod_v2_assembly.FCStd.
+    // They must match the robot: with the previous values (0.07, 0.11) planted
+    // feet slid by about 20 mm per step when turning.
+    const float x_off_front = 0.1087f;
+    const float x_off_rear = -0.1087f;
+    const float y_off_left = 0.0637f;
+    const float y_off_right = -0.0637f;
+    const float y_off_mid = 0.067f;    // middle legs sit slightly further out
     const float z_off = 0.0f;
     const float yaw_left = (float)M_PI * 0.5f;
     const float yaw_right = (float)-M_PI * 0.5f;
@@ -41,7 +45,7 @@ void config_load_leg_geometry_defaults(leg_geometry_config_t* config) {
     config->mount_yaw[0] = yaw_left - qangle;
 
     config->mount_x[1] = 0.0f;
-    config->mount_y[1] = y_off_left;
+    config->mount_y[1] = y_off_mid;
     config->mount_yaw[1] = yaw_left;
 
     config->mount_x[2] = x_off_rear;
@@ -53,7 +57,7 @@ void config_load_leg_geometry_defaults(leg_geometry_config_t* config) {
     config->mount_yaw[3] = yaw_right + qangle;
 
     config->mount_x[4] = 0.0f;
-    config->mount_y[4] = y_off_right;
+    config->mount_y[4] = -y_off_mid;
     config->mount_yaw[4] = yaw_right;
 
     config->mount_x[5] = x_off_rear;

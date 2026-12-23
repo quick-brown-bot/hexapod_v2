@@ -1,0 +1,74 @@
+# hexapod_v2 foot v2: TPU boot for Tibia_v2. Units mm, drawn in the Tibia_v2 body frame
+# (X along the blade towards the ground, Z = 90 deg to the leg plane). See README.md.
+# Run in FreeCAD, or headless: FOOT_OUT=<dir> FreeCADCmd HexapodV2_Foot_v2.FCMacro
+import math, os
+import FreeCAD as App, Part, MeshPart
+V = App.Vector
+
+ZC = -28.0                       # blade centre plane
+FIT = 0.10                       # clearance on the blade, per side
+WALL = 1.8
+X_TOP, X_END = 64.0, 108.75      # sleeve top edge, end of the printed blade
+SOLE_C, SOLE_R = V(105.0, -33.5, ZC), 9.0
+TAPER = 18.0                     # half angle of the cone from ball to sleeve
+PIN = (70.5, -37.75)             # M3 x 30 through the leg's existing triangular window
+PIN_D, BOSS_D, BOSS_T = 3.3, 9.0, 1.0
+
+
+def ring(x, e):
+    """Blade outline at x, grown by e: flat front, tapering back, chamfered corners."""
+    back = -46.2 + 0.27 * (x - 60) - e
+    front = -32.2 + 0.0115 * (x - 60) + e
+    hz = 10.1 - 0.105 * (x - 60) + e
+    c = min(1.9, (front - back) / 2 - 0.3) if e < WALL / 2 else 1.9
+    p = [(back, hz - c), (back + c, hz), (front - c, hz), (front, hz - c)]
+    p += [(y, -z) for y, z in reversed(p)]
+    p = [V(x, y, ZC + z) for y, z in p]
+    return Part.makePolygon(p + p[:1])
+
+
+def blade(x0, x1, e):
+    return Part.makeLoft([ring(x0, e), ring(x1, e)], True, True)
+
+
+def boot():
+    # The ball runs out of the sleeve on a tangent cone: a claw rather than a
+    # ball on a stick. Also prints without supports, opening on the bed.
+    a = math.radians(TAPER)
+    ball = Part.makeSphere(SOLE_R, SOLE_C)
+    apex = SOLE_C.x - SOLE_R / math.sin(a)
+    h = SOLE_R / math.sin(a) - SOLE_R * math.sin(a)
+    cone = Part.makeCone(0, SOLE_R * math.cos(a), h, V(apex, SOLE_C.y, ZC), V(1, 0, 0))
+    b = blade(X_TOP, X_END - 4, WALL + FIT).fuse(ball).fuse(cone)
+    h = 10.1 - 0.105 * (PIN[0] - 60) + WALL + FIT + BOSS_T
+    b = b.fuse(Part.makeCylinder(BOSS_D / 2, 2 * h, V(PIN[0], PIN[1], ZC - h)))
+    b = b.cut(blade(X_TOP - 8, X_END + FIT, FIT))
+    b = b.cut(Part.makeCylinder(PIN_D / 2, 80, V(PIN[0], PIN[1], ZC - 40)))
+    return b.removeSplitter()
+
+
+def print_pose(s):
+    s = s.copy()
+    s.rotate(V(0, 0, 0), V(0, 1, 0), -90)    # blade axis up, opening on the bed
+    b = s.optimalBoundingBox(False)          # plain BoundBox is loose after the cuts
+    s.translate(V(-b.XMin, -b.YMin, -X_TOP))
+    return s
+
+
+def main():
+    b = boot()
+    print("valid", b.isValid(), "solids", len(b.Solids), "cm3", round(b.Volume / 1000, 2), flush=True)
+    out = os.environ.get("FOOT_OUT")
+    if out:
+        for n, s in (("HexapodV2_Foot_v2_Boot", print_pose(b)), ("in_leg_frame", b)):
+            MeshPart.meshFromShape(Shape=s, LinearDeflection=0.03, AngularDeflection=0.2).write(os.path.join(out, n + ".stl"))
+        print_pose(b).exportStep(os.path.join(out, "HexapodV2_Foot_v2_Boot.step"))
+    if App.GuiUp:
+        d = App.newDocument("HexapodV2_Foot_v2")
+        d.addObject("Part::Feature", "Boot_leg_frame").Shape = b
+        d.addObject("Part::Feature", "Boot_print").Shape = print_pose(b)
+        d.recompute()
+    return b
+
+
+main()

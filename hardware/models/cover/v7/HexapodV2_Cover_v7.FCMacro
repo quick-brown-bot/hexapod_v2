@@ -1,0 +1,422 @@
+# HexapodV2_Cover_v7.FCMacro - "Carapace": two overlapping pale scales over a dark band, tucked-in head, hidden fan.
+# Uses ../HexapodV2_Cover_v5.FCMacro as a library (board maps, magnets, cable slots). v5 / v6 files are not changed.
+# Body frame: X forward, Y left, Z up. Top plate surface Z = 40.
+# GUI: run it to view the parts. Headless (FreeCADCmd): rewrites the STLs + FCStd (COVER_OUT = other output folder).
+import math, os
+import FreeCAD as App, Part, MeshPart
+from FreeCAD import Vector as V
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_p = os.path.abspath(os.path.join(_HERE, "..", "HexapodV2_Cover_v5.FCMacro"))
+v5 = {"NO_AUTORUN": True, "__name__": "cover_v5_lib", "__file__": _p}
+exec(open(_p).read(), v5)
+box, loft, to_face, badge, octagon_prism = (v5[k] for k in ("box", "loft", "to_face", "badge", "octagon_prism"))
+face_frame, board_map, _place = v5["face_frame"], v5["board_map"], v5["_place"]
+TOP, WALL, FLOOR, DECK_Z0, DECK_T = v5["TOP"], v5["WALL"], v5["FLOOR"], v5["DECK_Z0"], v5["DECK_T"]
+
+# ---------------- layout changes against v5 ----------------
+JETSON_LIFT = 17.8                     # carrier underside at z 71.4: port plugs clear the FR LegBoard, FL RJ25 plug fits below
+v5["JETSON"] = (19, 119, -39.5, 39.5)
+JETSON_HOLES = [(69 + sx * 43, sy * 29) for sx in (1, -1) for sy in (1, -1)]
+for b in v5["BOARDS"]:
+    x0, x1, y0, y1 = b["tray"]
+    dx, dy = {"FL": (11, -14), "RR": (0, 6)}.get(b["name"], (0, 0))
+    b["tray"] = (x0 + dx, x1 + dx, y0 + dy, y1 + dy)
+BOARDS = v5["BOARDS"]
+MAGNETS, MAG_Z = v5["MAGNETS"], v5["MAG_Z"]
+
+# ---------------- shell parameters ----------------
+SEAM, ZLOW, ZMAX = 71.0, DECK_Z0, 130.0
+PLAN = [(121, 46), (88, 98), (40, 106), (-66, 106), (-109, 99.5), (-122, 82)]      # half outline at the seam (widest)
+LEAN = 0.466                                                                       # scales lean in 25 deg
+RAKE = [(-131, 100.0, 76), (8, 116.06, 78.3)]                                       # rear scale: x, top z, flat half width
+HUMP = [(-14, 127.0, 67), (64, 127.0, 67), (130, 64.3, 62)]                         # front scale
+SPLIT = 0.0                                                                        # scale joint; front scale overhangs to -12
+EXH_W = 62.0                                                                       # half width of the exhaust slot / fan plate
+PLATE_Z0, PLATE_T = 113.4, 2.0                                                     # fan plate; the fan hangs below it (heatsink up to 31 mm)
+FAN_X, FAN_BORE = 44.0, 19.0
+SCREWS_R = [(x, s * y) for x, y in ((-95, 91), (-20, 97)) for s in (1, -1)]
+SCREWS_F = [(x, s * y) for x, y in ((42, 96.5), (86, 88)) for s in (1, -1)]
+HEAD_W, HX_R, HX_K, HX_F = 45.0, 80.0, 113.0, 150.0
+HFIT = 0.3
+CAM_Y, CAM_Z = 22.0, 78.0
+PADS = [-80.0, -28.5, 54.0, 72.0]
+LOW, HIGH = box(-400, 400, -400, 400, -100, SEAM), box(-400, 400, -400, 400, SEAM, 400)
+
+def ring_pts(inset=0.0):
+    p = PLAN + [(x, -y) for x, y in reversed(PLAN)]
+    n, out = len(p), []
+    for i in range(n):                                    # offset the convex outline inwards
+        a, b, c = p[i - 1], p[i], p[(i + 1) % n]
+        def ln(u, w):
+            dx, dy = w[0] - u[0], w[1] - u[1]; l = math.hypot(dx, dy)
+            nx, ny = -dy / l, dx / l
+            return nx, ny, nx * u[0] + ny * u[1] + inset
+        a1, b1, c1 = ln(a, b); a2, b2, c2 = ln(b, c)
+        d = a1 * b2 - a2 * b1
+        out.append(((c1 * b2 - c2 * b1) / d, (a1 * c2 - a2 * c1) / d))
+    return out
+
+def ring(inset, z):
+    q = [V(x, y, z) for x, y in ring_pts(inset)]
+    return Part.makePolygon(q + [q[0]])
+
+def prism(inset, z0, z1):
+    return loft([ring(inset, z0), ring(inset, z1)])
+
+def walls(t):
+    """Plan body: t = 0 outside, t = wall for the cavity."""
+    e = 2.0 if t else 0.0
+    return loft([ring(2.0 + t, ZLOW - e), ring(t, SEAM)]).fuse(loft([ring(t, SEAM), ring(t + LEAN * (ZMAX - SEAM), ZMAX)]))
+
+def gable(st, inner=False):
+    w = []
+    for i, (x, zt, wt) in enumerate(st):
+        if inner:
+            zt, wt = zt - (3.3 if x > 100 else WALL), wt - 1.0
+            x = x - 1.1 if x == 64 else x
+        zs = zt - (130 - wt)
+        q = [V(x, -130, -80), V(x, -130, zs), V(x, -wt, zt), V(x, wt, zt), V(x, 130, zs), V(x, 130, -80)]
+        w.append(Part.makePolygon(q + [q[0]]))
+    return loft(w)
+
+def top_z(x):
+    return HUMP[1][1] - max(0.0, x - 64) * 0.95
+
+def slot_row(x0, n, y, z0, z1, sy, pitch=6.0, w=3.0, rake=30.0):
+    """n raked slots through a side wall (one slot family for the whole robot)."""
+    dx, out = (z1 - z0) * math.tan(math.radians(rake)), []
+    for i in range(n):
+        x = x0 + i * pitch
+        q = [V(x, 0, z0), V(x + w / math.cos(math.radians(rake)), 0, z0), V(x + dx + w / math.cos(math.radians(rake)), 0, z1), V(x + dx, 0, z1)]
+        f = Part.Face(Part.makePolygon(q + [q[0]]))
+        s = f.extrude(V(0, 20, 0)); s.translate(V(0, y - 10, 0)); out.append(s)
+    return out
+
+# ---------------- head ----------------
+def fline(z):
+    return 146.6 + (z - 64) * 3.4 / 27 if z >= 64 else 141.0 + (z - 51.5) * 5.6 / 12.5
+
+def xz_prism(pts, y0, y1):
+    q = [V(x, y0, z) for x, z in pts]
+    s = Part.Face(Part.makePolygon(q + [q[0]])).extrude(V(0, y1 - y0, 0))
+    return s
+
+def head_solid(grow=0.0, inner=False):
+    t = 4.0 if inner else -grow
+    tf = 2.6 if inner else -grow
+    zb, zt = (40.0, 110.0)
+    def st(x, wt, wb):
+        return Part.makePolygon([V(x, -wb, zb), V(x, wb, zb), V(x, wt, zt), V(x, -wt, zt), V(x, -wb, zb)])
+    lo = loft([st(HX_R - 2, HEAD_W - t, HEAD_W - t), st(HX_K, HEAD_W - t, HEAD_W - t), st(HX_F + 1, 40 - tf, 31 - tf)])
+    if inner:
+        pr = [(HX_R - 1, 30), (HX_R - 1, 102.9), (HX_K - 0.5, 102.9), (fline(88) - 5.8, 90.2), (fline(64) - 5.8, 64), (fline(51.5) - 2.8, 51.5), (fline(51.5) - 2.8, 30)]
+    else:
+        g = grow
+        pr = [(HX_R, 51.5 - 20 * (g > 0)), (HX_R, 105.3 + g), (HX_K, 105.3 + g), (HX_F + g, 91 + g), (fline(64) + g, 64), (fline(51.5) + g, 51.5)]
+        if g > 0:
+            pr.append((fline(51.5) + g, 31.5))
+    return lo.common(xz_prism(pr, -60, 60))
+
+def band(z0, z1, d0, d1, y):
+    return xz_prism([(fline(z0) - d1, z0), (fline(z0) - d0, z0), (fline(z1) - d0, z1), (fline(z1) - d1, z1)], -y, y)
+
+HEAD_SCREWS = [(x, z) for x in (96.0, 104.0) for z in (79.0,)]
+
+def build_head():
+    h = head_solid().removeSplitter()
+    face = [e for e in h.Edges if len(e.Vertexes) == 2 and all(
+        v.Z > 63.9 and abs(v.X - fline(v.Z)) < 0.05 for v in e.Vertexes) and
+        max(v.Z for v in e.Vertexes) > 65]     # rim of the face, 1 mm chamfer; not the chin, it would print as a flat overhang
+    if len(face) != 3:
+        raise RuntimeError("head face edges: %d" % len(face))
+    h = h.makeChamfer(1.0, face).cut(head_solid(inner=True))
+    h = h.cut(box(HX_R - 5, 93.5, -60, 60, 0, 95.0))                       # cheeks start ahead of the Jetson's ports
+    lid = Part.Face(Part.makePolygon([V(0, -33, 88.156), V(0, 0, 83), V(0, 33, 88.156), V(0, 33, 95), V(0, -33, 95), V(0, -33, 88.156)])).extrude(V(200, 0, 0))
+    lid = lid.common(band(80.0, 92.0, -1, 1.7, 33.0))                       # brow: hides a sliver of each eye ring
+    h = h.cut(band(68.0, 88.0, -5, 12, 32.0).cut(lid)).cut(band(66.2, 89.8, 2.6, 12, 34.5))   # visor window + pocket from inside
+    h = h.cut(box(HX_R, 117.5, -60, 60, 0, FLOOR + 0.5))                    # clear of the deck
+    for sy in (1, -1):
+        for x, z in HEAD_SCREWS:
+            h = h.cut(Part.makeCylinder(1.7, 14, V(x, sy * 38, z), V(0, sy, 0)))
+    return h.removeSplitter()
+
+def build_visor():
+    """Flat gloss-black panel (built flat: X = robot Y, Y = up)."""
+    p = box(-34.3, 34.3, -11.6, 11.6, 0, 2.6)
+    for s in (1, -1):
+        p = p.cut(Part.makeCylinder(7.0, 5, V(s * CAM_Y, 0, -1))).cut(Part.makeCylinder(9.7, 2, V(s * CAM_Y, 0, 1.4)))
+    return p
+
+def build_ring():
+    return Part.makeCylinder(9.55, 2.0).cut(Part.makeCylinder(7.0, 4, V(0, 0, -1)))
+
+def visor_place(s):
+    s = s.copy(); a = math.degrees(math.atan2(3.4, 27))
+    s.rotate(V(0, 0, 0), V(0, 0, 1), 90); s.rotate(V(0, 0, 0), V(0, 1, 0), 90)       # X->Y, normal -> +X, Y -> +Z ...
+    if s.BoundBox.ZLength < 5 or s.BoundBox.XLength > 5:
+        raise RuntimeError("visor pose")
+    s.rotate(V(0, 0, 0), V(0, 1, 0), a)
+    s.translate(V(fline(78.0) - 5.25, 0, 78.0))
+    return s
+
+# ---------------- shell ----------------
+def lip(inset_z, x0, x1):
+    ins = WALL + 0.65                                                     # 0.3 mm clear at the lip's lower edge
+    a = prism(ins, SEAM - 3, SEAM + 5)
+    b = loft([ring(ins + 2, SEAM - 4), ring(ins + 2, SEAM)]).fuse(loft([ring(ins + 2, SEAM), ring(ins - 0.6, SEAM + 5.5)]))
+    return a.cut(b).common(box(x0, x1, -200, 200, 0, 200))
+
+def build_shell():
+    A, Ai = walls(0), walls(WALL + 0.2)
+    Gr, Gri, Gf, Gfi = gable(RAKE), gable(RAKE, True), gable(HUMP), gable(HUMP, True)
+    fit = head_solid(HFIT)
+    # ---- dark band (body) ----
+    body = A.cut(Ai).common(LOW)
+    for mx, my, ang in MAGNETS:
+        body = body.fuse(v5["magnet_boss"](mx, my, ang, A).common(LOW))
+    webs = [box(-121, -106, min(s * 14, s * 34), max(s * 14, s * 34), SEAM - 3, SEAM) for s in (1, -1)] + \
+           [box(90, 121, min(s * 45.3, s * 57.5), max(s * 45.3, s * 57.5), SEAM - 3, SEAM) for s in (1, -1)]
+    for w in webs:
+        body = body.fuse(w.common(A))
+    for x, y in SCREWS_R + SCREWS_F:
+        s = 1 if y > 0 else -1
+        body = body.fuse(box(x - 5, x + 5, min(y - s * 5, y + s * 14), max(y - s * 5, y + s * 14), SEAM - 3, SEAM).common(A))
+    for sy in (1, -1):
+        for x in PADS:                                                    # rest on the deck's edge rib (0.25 gap)
+            body = body.fuse(box(x - 2.5, x + 2.5, min(sy * 95.5, sy * 110), max(sy * 95.5, sy * 110), FLOOR + 5.25, SEAM).common(A))
+    for x, y in SCREWS_R + SCREWS_F:
+        body = body.cut(Part.makeCylinder(1.7, 10, V(x, y, SEAM - 5)))
+    for sy in (1, -1):
+        for s in slot_row(-96, 27, sy * 104, 55.5, 66.5, sy):                                       # intake, one long group per flank
+            body = body.cut(s)
+        cul = box(-126, -112, min(sy * 56, sy * 77), max(sy * 56, sy * 77), ZLOW - 1, ZLOW + 12)    # rear leg cables
+        body = body.cut(cul)
+        q = []
+        for x, g in ((-124, 4.0), (-119, -1.0)):                                                    # 45 deg chamfer outside
+            y0, y1, z1 = sy * 56 - sy * g, sy * 77 + sy * g, ZLOW + 12 + g
+            w = [V(x, y0, ZLOW - 1), V(x, y1, ZLOW - 1), V(x, y1, z1), V(x, y0, z1)]
+            q.append(Part.makePolygon(w + [w[0]]))
+        body = body.cut(loft(q))
+    for i in range(7):                                                                              # rear grille, same slots
+        y = -21 + i * 6
+        q = [V(-126, -y, 55.5), V(-126, -y - 3.46, 55.5), V(-126, -y - 3.46 - 6.35, 66.5), V(-126, -y - 6.35, 66.5)]
+        body = body.cut(Part.Face(Part.makePolygon(q + [q[0]])).extrude(V(8.2, 0, 0)))
+    body = body.cut(box(90, 130, -HEAD_W - HFIT, HEAD_W + HFIT, 0, SEAM + 1))
+
+    # ---- rear scale ----
+    rear_o = A.common(Gr).common(HIGH)
+    rear = rear_o.cut(Ai.common(Gri)).common(box(-200, SPLIT - 0.4, -200, 200, 0, 200))
+    inn = Ai.common(Gri)
+    lap_o = walls(WALL + 0.5).common(gable([(x, z - 2.8, w - 1.2) for x, z, w in RAKE]))
+    lap_i = walls(WALL + 2.6).common(gable([(x, z - 5.0, w - 2.0) for x, z, w in RAKE]))
+    lap = lap_o.cut(lap_i).common(box(SPLIT - 6, SPLIT + 5, -200, 200, SEAM + 0.2, 200))
+    lap_root = rear_o.cut(lap_i).common(box(SPLIT - 6, SPLIT - 0.4, -200, 200, SEAM, 200))
+    lap = lap.cut(box(SPLIT - 0.4, 50, -74, 74, 0, 200))                                              # sides only: the fan plate closes the top
+    rear = rear.fuse(lap_root).fuse(lap).fuse(lip(0, -130, SPLIT - 0.4).common(A))
+    # ---- front scale ----
+    front_o = A.common(Gf).common(HIGH)
+    fin = Ai.common(Gfi)
+    front = front_o.cut(fin).common(box(SPLIT, 200, -200, 200, 0, 200))
+    eave = [V(SPLIT + 1, -66.9, 120), V(SPLIT, -66.9, 120), V(SPLIT - 12, -54.9, 120), V(SPLIT - 12, 54.9, 120), V(SPLIT, 66.9, 120), V(SPLIT + 1, 66.9, 120)]
+    eave = Part.Face(Part.makePolygon(eave + [eave[0]])).extrude(V(0, 0, 80))                         # swept ends: a scale, not a tab
+    front = front.fuse(front_o.cut(fin).common(eave))                                                 # eave over the exhaust
+    bulk = front_o.common(box(SPLIT, SPLIT + 2.4, -200, 200, SEAM, 200)).cut(
+        walls(0.2).common(gable([(x, z + 0.4, w + 0.2) for x, z, w in RAKE])))
+    bulk = bulk.cut(box(-5, 5, -EXH_W, EXH_W, PLATE_Z0 + PLATE_T, 124.7))
+    front = front.fuse(bulk)
+    zr = PLATE_Z0 + PLATE_T + 1.0                                                                     # 1 mm foam on the fan plate
+    for y0, y1 in ((-EXH_W, -EXH_W + 2.4), (EXH_W - 2.4, EXH_W), (-22.2, -20.8), (20.8, 22.2)):
+        x1 = 68 if abs(y0) > 40 or abs(y1) > 40 else 12
+        front = front.fuse(box(SPLIT, x1, y0, y1, zr, 126).common(front_o))
+    front = front.fuse(box(65.6, 68, -EXH_W, EXH_W, zr, 126).common(front_o))
+    front = front.fuse(lip(0, SPLIT + 6, 200).common(A))
+    for sy in (1, -1):                                                                                # head / pillar blocks
+        front = front.fuse(box(91, 109, min(sy * 45.3, sy * 57), max(sy * 45.3, sy * 57), SEAM, 120).common(front_o))
+    front = front.cut(fit).cut(box(117, 140, -80, 80, 0, 200))                                        # no knife edge at the nose
+    xe = HUMP[1][0] + (HUMP[1][1] - 105.6 - 1.0) / 0.95                                               # nor above the head's roof
+    front = front.cut(box(xe, 130, -HEAD_W - HFIT, HEAD_W + HFIT, 0, HUMP[1][1]))
+    core = walls(1.2).common(gable([(x, z - 1.7, w) for x, z, w in HUMP]))
+    front = front.cut(front_o.cut(core).common(box(-1, 1.2, -200, 200, SEAM, 116)))                   # groove: the joint reads as a line
+    for sy in (1, -1):
+        for x, z in HEAD_SCREWS:
+            front = front.cut(Part.makeCylinder(2.0, 6.5, V(x, sy * (HEAD_W + HFIT - 0.05), z), V(0, sy, 0)))
+    # lip relief: tabs, pads, webs, rear bosses
+    relief = [box(x - 5.4, x + 5.4, min(y * 0.8, y * 1.3), max(y * 0.8, y * 1.3), SEAM - 4, SEAM) for x, y in SCREWS_R + SCREWS_F]
+    relief += [box(x - 2.9, x + 2.9, -120, 120, SEAM - 4, SEAM) for x in PADS]
+    relief += [box(-125, -105, -35, 35, SEAM - 4, SEAM), box(89, 130, -58, 58, SEAM - 4, SEAM), box(104, 130, -90, 90, SEAM - 4, SEAM)]
+    for x0, x1, s in ((-66, -51.5, 1), (-46, -31.5, -1), (18.7, 33.3, -1)):                             # RJ25 plugs that face the wall
+        relief.append(box(x0, x1, min(0, s * 101.6), max(0, s * 101.6), SEAM - 4, SEAM + 0.8))   # inside only, not through the wall
+    for r in relief:
+        rear, front = rear.cut(r), front.cut(r)
+    def boss(part, pts, o):
+        for x, y in pts:
+            part = part.fuse(Part.makeCylinder(4.6, 40, V(x, y, SEAM)).common(o))
+        for x, y in pts:
+            part = part.cut(Part.makeCylinder(2.0, 5.5, V(x, y, SEAM - 0.01)))
+        return part
+    rear, front = boss(rear, SCREWS_R, rear_o), boss(front, SCREWS_F, front_o)
+    for sy in (1, -1):                                                                                # one badge per side
+        n = V(0, sy, LEAN); n.normalize()
+        z = SEAM + 9
+        fr = face_frame(V(-48, sy * (106 - LEAN * 9), z), (n.x, n.y, n.z), (1, 0, 0))
+        rear = rear.fuse(to_face(octagon_prism(14, 0.6, -0.6), fr)).fuse(to_face(badge(14.0), fr))
+    return dict(Body=body.removeSplitter(), RearScale=rear.removeSplitter(), FrontScale=front.removeSplitter())
+
+# ---------------- deck ----------------
+LB_HOLES = v5["LB_HOLES"]
+LB_RESTS = [(8.0, 3.5), (25.2, 4.8), (38.6, 4.2)]
+RJ_OPEN = ("RL", "ML", "RR", "MR", "FR")
+FAN_FEET = [(12.0, s * y) for y in (29.0, 36.0) for s in (1, -1)]
+CAM_FEET = [(121.5, 24.0), (121.5, -24.0)]
+TIES = [(-114.0, 67.0, 90), (-114.0, -67.0, 90), (101.0, 63.0, 90), (101.0, -63.0, 90), (-10.0, 97.0, 0), (-10.0, -97.0, 0),
+        (-20.0, 34.0, 0), (-20.0, -34.0, 0)]
+
+def cyl(r, h, x, y, z):
+    return Part.makeCylinder(r, h, V(x, y, z))
+
+def build_deck():
+    INS = 2.0 + WALL + 0.2 + 0.7
+    slab = prism(INS, DECK_Z0, FLOOR).fuse(box(100, 127, -36, 36, DECK_Z0, FLOOR))
+    rib = prism(INS + 0.3, FLOOR - 0.01, FLOOR + 5).cut(prism(INS + 2.9, FLOOR - 1, FLOOR + 6)).cut(box(84, 200, -200, 200, 0, 200))
+    for b in BOARDS:
+        rib = rib.cut(v5["board_box"](b, -2, 42.6, -7, 61.5, FLOOR - 1, FLOOR + 9))
+    for sy in (1, -1):
+        rib = rib.cut(box(-126, -100, min(sy * 55, sy * 78), max(sy * 55, sy * 78), FLOOR - 1, FLOOR + 9))
+    d = slab.fuse(rib)
+    cuts = [box(31, 105, -22, 24, DECK_Z0 - 1, FLOOR + 1), box(-72, -28, -26, 16, DECK_Z0 - 1, FLOOR + 1), v5["culvert_cutters"]()]
+    cuts += [v5["power_slot"](b) for b in BOARDS]
+    cuts += [v5["tie_slots"](*t) for t in TIES]
+    cuts += [v5["board_box"](b, -21, -10, -1, 15, DECK_Z0 - 1, FLOOR + 9) for b in BOARDS if b["name"] in RJ_OPEN]     # RJ25 cables come up here
+    for sy in (1, -1):                                                  # middle-leg cable notch through the rib
+        cuts.append(box(-4.5, 17, min(sy * 93.5, sy * 110), max(sy * 93.5, sy * 110), DECK_Z0 - 1, FLOOR + 9))
+    for c in cuts:
+        d = d.cut(c)
+    for x, y in v5["DECK_FEET"]:
+        d = d.fuse(cyl(4.6, 1.01, x, y, FLOOR - 0.01)).cut(cyl(2.0, 30, x, y, TOP - 1)).cut(cyl(v5["SPACER_OD"] / 2 + 0.25, v5["SPACER_KEY"] + 0.01, x, y, DECK_Z0 - 0.01))
+    for x, y in JETSON_HOLES:
+        d = d.fuse(cyl(4.5, JETSON_LIFT, x, y, FLOOR - 0.01)).cut(cyl(1.6, 7, x, y, FLOOR + JETSON_LIFT - 7))
+    for x, y in v5["MAIN_HOLES"]:
+        d = d.fuse(cyl(4.0, 15.01, x, y, FLOOR - 0.01)).cut(cyl(2.0, 6, x, y, v5["PCB_Z"] - 6))
+    for b in BOARDS:
+        f = board_map(b)
+        for lx, ly in LB_HOLES:
+            x, y = f(lx, ly)
+            d = d.fuse(cyl(4.0, 4.01, x, y, FLOOR - 0.01)).cut(cyl(2.0, 6, x, y, FLOOR - 2))
+    for b in BOARDS:                                                    # rest under the connector edge, clear of the solder pins
+        f = board_map(b)
+        for lx, ly in LB_RESTS:
+            x, y = f(lx, ly)
+            d = d.fuse(cyl(2.0, 3.91, x, y, FLOOR - 0.01))
+    for m in MAGNETS:
+        d = d.fuse(v5["magnet_tower"](*m))
+    for x, y in FAN_FEET + CAM_FEET:
+        d = d.cut(cyl(1.7, 10, x, y, DECK_Z0 - 1))
+    return d.removeSplitter()
+
+def build_fan_mount():
+    z0 = PLATE_Z0
+    p = box(0.6, 67.5, -EXH_W, EXH_W, z0, z0 + PLATE_T)
+    for s in (1, -1):
+        a, b = sorted((s * 25.5, s * 39.5))
+        p = p.fuse(box(6.5, 17.5, a, b, FLOOR, z0 + 0.01))
+        a, b = sorted((s * 32, s * 35))
+        p = p.fuse(xz_prism([(17, z0 - 16), (17, z0 + 0.01), (66, z0 + 0.01), (66, z0 - 5)], a, b))      # rib along the arm
+        a, b = sorted((s * 39, s * 60))
+        p = p.fuse(box(14.5, 17.5, a, b, z0 - 5, z0 + 0.01))
+    p = p.cut(cyl(FAN_BORE, 10, FAN_X, 0, z0 - 3))
+    for dx in (-16, 16):
+        for dy in (-16, 16):
+            p = p.cut(cyl(1.7, 10, FAN_X + dx, dy, z0 - 3))
+    for x, y in FAN_FEET:
+        p = p.cut(cyl(2.0, 8, x, y, FLOOR - 0.01))
+    return p.removeSplitter()
+
+def build_cam_mount():
+    p = box(117, 131, -31, 31, FLOOR, FLOOR + 6).fuse(box(128, 131, -35.5, 35.5, FLOOR, 92))
+    for y in (-1.5, -31, 28):
+        p = p.fuse(xz_prism([(120.5, FLOOR + 5.9), (128.1, FLOOR + 5.9), (128.1, 90), (126.5, 90)], y, y + 3))
+    for s in (1, -1):
+        for k in (-10.5, 10.5):                                          # M2 slots, 21 mm apart, height adjustable
+            y = s * CAM_Y + k
+            p = p.cut(box(127, 132, y - 1.15, y + 1.15, 68, 90))
+        p = p.cut(box(127, 132, s * CAM_Y - 8.5, s * CAM_Y + 8.5, 63, 77))   # CSI ribbon / connector
+    for x, y in CAM_FEET:
+        p = p.cut(cyl(2.0, 5.5, x, y, FLOOR - 0.01))
+    return p.removeSplitter()
+
+# ---------------- underbody panels ----------------
+def build_side_panel(sy=1, sx=1):
+    # outline leaves the sweep of the middle leg's hip bracket (x < 62, z < 31 at +/-45 deg) free
+    p = xz_prism([(43, 35), (43, 49), (78, 49), (78, 1), (65, 1), (65, 27), (57, 35)], 80.6, 83.0).fuse(box(45, 73, 70, 81, TOP, TOP + 3))
+    for x in (49, 69):
+        p = p.cut(cyl(1.7, 6, x, 74.5, TOP - 1)).cut(cyl(3.2, 9, x, 74.5, TOP + 3))
+    if sx < 0: p = p.mirror(V(0, 0, 0), V(1, 0, 0))
+    if sy < 0: p = p.mirror(V(0, 0, 0), V(0, 1, 0))
+    return p
+
+def build_end_panel(front=True):
+    p = xz_prism([(125.6, 1), (128, 1), (128, 49), (125.6, 49)], -40, 40).fuse(box(115, 126, -30, 30, TOP, TOP + 3))
+    for s in (1, -1):                                                     # clipped lower corners
+        c = Part.Face(Part.makePolygon([V(120, s * 40.1, 0.9), V(120, s * 40.1, 16), V(120, s * 25, 0.9), V(120, s * 40.1, 0.9)]))
+        p = p.cut(c.extrude(V(15, 0, 0)))
+    for i in range(7):
+        y = -24 + i * 6
+        q = [V(120, y, 8), V(120, y + 3.46, 8), V(120, y + 3.46 + 12.7, 30), V(120, y + 12.7, 30)]
+        p = p.cut(Part.Face(Part.makePolygon(q + [q[0]])).extrude(V(15, 0, 0)))
+    for y in (-25, 25):
+        p = p.cut(cyl(1.7, 6, 119.5, y, TOP - 1))
+    if not front:
+        p.rotate(V(0, 0, 0), V(0, 0, 1), 180)                            # same part at both ends
+    return p
+
+def build_all():
+    parts = build_shell()
+    parts.update(Head=build_head(), ElectronicsDeck=build_deck(), FanMount=build_fan_mount(), CameraMount=build_cam_mount(),
+                 Visor=visor_place(build_visor()), EndPanel_F=build_end_panel(True), EndPanel_R=build_end_panel(False))
+    for n, sx, sy in (("FL", 1, 1), ("FR", 1, -1), ("RL", -1, 1), ("RR", -1, -1)):
+        parts["SidePanel_" + n] = build_side_panel(sy, sx)
+    return parts
+
+def print_pose(name, s):
+    s = s.copy(); X, Y = V(1, 0, 0), V(0, 1, 0); O = V(0, 0, 0)
+    if name in ("Body", "FrontScale", "FanMount"):
+        s.rotate(O, X, 180)
+    elif name == "RearScale":                                            # raked top flat on the bed
+        s.rotate(O, Y, math.degrees(math.atan2(RAKE[1][1] - RAKE[0][1], RAKE[1][0] - RAKE[0][0]))); s.rotate(O, X, 180)
+    elif name == "Head":                                                 # nose down on the visor frame
+        s.rotate(O, Y, 90 - math.degrees(math.atan2(3.4, 27)))
+    elif name == "CameraMount":
+        s.rotate(O, Y, 90)
+    elif name.startswith("SidePanel"):
+        s.rotate(O, X, 90 if s.BoundBox.Center.y < 0 else -90)
+    elif name.startswith("EndPanel"):
+        s.rotate(O, Y, -90 if s.BoundBox.Center.x > 0 else 90)
+        s.rotate(O, X, 180)
+    b = s.optimalBoundingBox(False)
+    s.translate(V(-b.XMin, -b.YMin, -b.ZMin))
+    return s
+
+PALE, DARK = (0.92, 0.91, 0.87), (0.19, 0.20, 0.22)
+COL = dict(RearScale=PALE, FrontScale=PALE, ElectronicsDeck=(0.35, 0.36, 0.38), Visor=(0.03, 0.03, 0.04))
+
+def build(doc, export_dir=None):
+    parts = build_all()
+    for n, s in parts.items():
+        o = doc.addObject("Part::Feature", n); o.Shape = s
+        if App.GuiUp:
+            o.ViewObject.ShapeColor = COL.get(n, DARK)
+        print("%-16s valid=%s solids=%s %.1f cm3" % (n, s.isValid(), [round(q.Volume) for q in s.Solids], s.Volume / 1000), flush=True)
+    doc.recompute()
+    if export_dir:
+        out = {n: print_pose(n, s) for n, s in parts.items() if n not in ("Visor", "SidePanel_RL", "SidePanel_RR", "EndPanel_R")}
+        out["SidePanel_FL_RR_x2"], out["SidePanel_FR_RL_x2"] = out.pop("SidePanel_FL"), out.pop("SidePanel_FR"); out["EndPanel_x2"] = out.pop("EndPanel_F")
+        out["Visor"], out["EyeRing_x2"], out["Deck_Spacer_x10"] = build_visor(), build_ring(), v5["spacer"]()
+        for n, s in out.items():
+            b = s.optimalBoundingBox(False); s = s.copy(); s.translate(V(-b.XMin, -b.YMin, -b.ZMin))
+            MeshPart.meshFromShape(Shape=s, LinearDeflection=0.05, AngularDeflection=0.3).write(os.path.join(export_dir, "HexapodV2_v7_%s.stl" % n))
+        doc.saveAs(os.path.join(export_dir, "hexapod_v2_cover_v7.FCStd"))
+    return parts
+
+if not globals().get("NO_AUTORUN"):
+    build(App.newDocument("HexapodCover_v7"), None if App.GuiUp else os.environ.get("COVER_OUT", _HERE))

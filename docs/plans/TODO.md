@@ -12,10 +12,22 @@ software gait work until addressed. Also filed as
 - [ ] **TPU foot tips ("shoes") to fix slipping** — in progress
   - Feet slip badly on the current surface/tips; robot loses traction during
     swing→stance transitions and while turning
-  - Foot tip added to the leg model in `hardware/models/hexapod_v2.FCStd`;
-    still needs printing in TPU, mounting, and on-robot slip validation
-    (also re-evaluate whether the quintic swing trajectory shaping is still
-    needed once tips are on)
+  - Boot v2 designed in `hardware/models/foot/v2/` (TPU ball, held by an M3
+    screw through the existing leg window); replaces the thin cap in
+    `hardware/models/hexapod_v2.FCStd`. Still needs printing and on-robot
+    slip validation, plus `len_tibia` = 0.131 on every leg
+  - Gait side fixed in simulation, not yet on the robot: planted feet follow
+    one body motion, also on start, stop and reversal
+    (`test/test_gait_ground_contact.py`). The hip positions in the `leg_geom`
+    defaults did not match the CAD model and caused most of the turning slip
+  - Before testing: values stored on the robot override the new defaults, see
+    the settings table in `hardware/models/foot/v2/README.md`
+  - Open: `motion_lim` allows 5 rad/s, the gait asks for up to about 10 at
+    full speed, so some slip remains there (a few mm in simulation)
+  - Open: at full body height (150 mm) about 1 % of abrupt restarts and gait
+    switches still ask a leg for slightly more than its length
+  - Open: the KPP limiter starts from the wanted angle, not the measured one
+  - Open: `pos` / `ik` commands can still drive a middle leg into the cover
 - [x] **Coxa servo hinge play causing Z-axis sag** — fixed for now (2026-09)
   - Stiffened the coxa horn/hinge mechanical interface; needs to be
     monitored for recurrence with continued use (wear, more running hours)
@@ -139,6 +151,9 @@ anchored to published research. Tiers reflect hardware dependency, not priority.
     lift-off and touchdown instead of an instantaneous reversal → should
     reduce foot slip and servo shock. Same shaping applied to the yaw-turn
     sweep. Vertical arc (sine) and support-phase motion unchanged.
+  - Replaced: the quintic stopped the foot relative to the *body*, so it still
+    landed at walking speed relative to the ground. The sweep is now a cubic
+    whose end velocities match the support feet.
   - Needs on-robot validation: does slip/shock visibly improve? (partially
     superseded as a fix for slip by the TPU feet item below — see
     "Mechanical improvements" section)

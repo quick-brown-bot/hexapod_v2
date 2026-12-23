@@ -1,6 +1,7 @@
 #ifndef SWING_TRAJECTORY_H
 #define SWING_TRAJECTORY_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "gait_scheduler.h" // for leg_state_t and NUM_LEGS
 
@@ -27,13 +28,33 @@ typedef struct {
     float z_max_m;     // maximum allowed foot height (lift limit)
     float max_yaw_per_cycle_rad;
     float turn_direction;
+    // Where each foot really is, in the body frame without the static y_offset
+    // shift. Planted feet are only ever moved by the motion of the body.
+    struct {
+        float x, y;
+        bool swinging;
+        bool armed;           // has left its last swing window, may step again
+        float tau;            // swing progress 0..1
+        float span;           // gait phase this swing takes
+        float phase;          // leg phase at the last update
+        float x1, y1;         // landing point
+        float dx1, dy1;       // ground motion there, per unit of phase
+        bool land_fixed;      // disarmed during this swing: keep the landing point
+        float lift;           // height of this swing
+        float x0, y0;         // lift-off point
+        float vx0, vy0;       // velocity at lift-off, per unit of tau
+    } feet[NUM_LEGS];
+    bool feet_valid;          // false until the first update places the feet
+    bool feet_home;           // output: every foot is down and in its neutral place
 } swing_trajectory_t;
 
 void swing_trajectory_init(swing_trajectory_t *trajectory, float step_length, float clearance_height);
-// Generate desired foot positions using scheduler state and current user command
-// NOTE: This implements a cycloid vertical arc with a quintic (minimum-jerk)
-//       horizontal sweep during swing (zero velocity/acceleration at
-//       lift-off and touchdown) and flat support.
+// Advance the feet by one scheduler step and write desired_positions. Call once
+// after every gait_scheduler_update().
+// - Planted feet follow one rigid-body motion shared by all legs, so none is
+//   dragged, whatever the command does (start, stop, reversal, gait change).
+// - A swinging foot goes from where it lifted to where it will be needed. Its
+//   end velocities match the ground, on a cubic path with a sine lift.
 // TODO: Add terrain-dependent clearance shaping.
 void swing_trajectory_generate(swing_trajectory_t *trajectory, const gait_scheduler_t *scheduler, const user_command_t *cmd);
 

@@ -133,6 +133,7 @@ void gait_framework_main(void *arg)
 
         whole_body_cmd_t limited_cmds;
         // Update gait scheduler (leg phases)
+        scheduler.feet_home = trajectory.feet_home;
         DIAG_PHASE(PH_SCHED, gait_scheduler_update(&scheduler, dt, &ucmd));
         // Generate swing trajectories for legs using scheduler + command
         DIAG_PHASE(PH_SWING, swing_trajectory_generate(&trajectory, &scheduler, &ucmd));
