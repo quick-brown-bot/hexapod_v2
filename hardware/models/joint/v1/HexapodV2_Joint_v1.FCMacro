@@ -1,0 +1,89 @@
+# hexapod_v2 joint v1: ball bearing on the free side of every leg joint. Units mm. See README.md.
+# Reads hexapod_v2.FCStd and tibia/v3, changes neither. The servo-horn side is untouched.
+# Run in FreeCAD, or headless: JOINT_OUT=<dir> FreeCADCmd HexapodV2_Joint_v1.FCMacro
+import os
+import FreeCAD as App, Part, MeshPart
+V = App.Vector
+
+try:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    HERE = os.getcwd()
+MODELS = os.environ.get("HEXAPOD_MODELS", os.path.join(HERE, "..", ".."))
+
+# HingeA frame: joint axis along Z through (0, 13); the wall that carries the screw ends at z = 40
+AXIS = (0.0, 13.0)
+EAR_IN, EAR_OUT = 40.2, 43.5        # free arm of the hinge: 0.2 gap to the wall, old outer face
+SEAT = 41.0                         # bearing starts here: wall 40 + 1 mm steel shim
+BRG_D, BRG_W, FIT = 8.0, 4.0, 0.05  # 693ZZ, 3 x 8 x 4; FIT is added to the bore diameter, see the test piece
+LIP_D = 6.6                         # inner lip: holds the outer ring, clears the 6 mm shim
+PAD_D = 14.0
+INSERT_D = 4.0                      # hole for an M3 x 3 heat-set insert, same as in cover v7 and tibia v3
+WALL_PAD = 1.0                      # femur wall 2.5 -> 3.5 at the pivots
+PIVOTS = ((0.0, 0.0), (-10.5, -79.5))   # Femur_v2 frame, wall outer face at z = -31
+
+
+def cyl(d, z0, z1, x, y):
+    return Part.makeCylinder(d / 2.0, z1 - z0, V(x, y, z0))
+
+
+def bearing_ear(s, move=V(0, 0, 0)):
+    """Replace the plain screw hole in the free arm by a bearing seat. move: HingeA frame -> frame of s."""
+    x, y = AXIS
+    top = SEAT + BRG_W
+    pad = cyl(PAD_D, EAR_IN, top - 1, x, y).fuse(Part.makeCone(PAD_D / 2, PAD_D / 2 - 1, 1, V(x, y, top - 1)))
+    cut = [Part.makeBox(60, 34.4, EAR_IN - 39.0, V(-30, -7.9, 39.0)),
+           cyl(LIP_D, 39, top + 1, x, y), cyl(BRG_D + FIT, SEAT, top + 1, x, y)]
+    for q in [pad] + cut:
+        q.translate(move)
+    return s.fuse(pad).cut(cut).removeSplitter()
+
+
+def femur(s):
+    for x, y in PIVOTS:
+        s = s.fuse(cyl(10.0, -31 - WALL_PAD, -30.5, x, y))
+    for x, y in PIVOTS:
+        s = s.cut(cyl(INSERT_D, -31 - WALL_PAD - 1, -28, x, y))
+    return s.removeSplitter()
+
+
+def test_piece():
+    """Three bearing seats (bore +0.00, +0.05 ... see FITS) printed the same way up as the real arm, and one insert hole."""
+    s = Part.makeBox(66, 4.8, 18, V(0, 0, 0))
+    for i, f in enumerate((-0.05, 0.05, 0.15)):
+        c = V(10 + 16 * i, 0, 9)
+        s = s.cut([Part.makeCylinder((BRG_D + f) / 2, 4, c, V(0, 1, 0)), Part.makeCylinder(LIP_D / 2, 9, c, V(0, 1, 0))])
+        for k in range(i + 1):
+            s = s.cut(Part.makeBox(1, 1, 2, V(8 + 16 * i + 1.7 * k, 0, 16.5)))      # 1, 2, 3 notches = tight, normal, loose
+    s = s.cut(Part.makeCylinder(INSERT_D / 2, 9, V(58, 0, 9), V(0, 1, 0)))
+    s = s.cut(Part.makeBox(16, 1.3, 18, V(51.5, 0, 0)))                               # 3.5 thick here, like the wall
+    return s
+
+
+def main():
+    doc = App.openDocument(os.path.join(MODELS, "hexapod_v2.FCStd"), True)
+    tip = lambda l: [o for o in doc.Objects if o.Label == l and o.TypeId == "PartDesign::Body"][0].Tip.Shape.copy()
+    hinge, fem = tip("HingeA_v3"), tip("Femur_v2")
+    App.closeDocument(doc.Name)
+    out = dict(HingeA_v4=bearing_ear(hinge), Femur_v3=femur(fem), TestPiece=test_piece())
+    mac = os.path.join(MODELS, "tibia", "v3", "HexapodV2_Tibia_v3.FCMacro")
+    src = open(mac).read()
+    assert src.rstrip().endswith("main()")
+    env = {"__file__": mac, "__name__": "tibia"}
+    os.environ["HEXAPOD_MODEL"] = os.path.join(MODELS, "hexapod_v2.FCStd")
+    exec(compile(src.rstrip()[:-len("main()")], mac, "exec"), env)
+    out["Tibia_v3_Shank_bearing"] = bearing_ear(env["shank"](), V(0, 17, -42))
+    d = os.environ.get("JOINT_OUT")
+    for n, s in out.items():
+        print("JOINT", n, "valid", s.isValid(), "solids", len(s.Solids), "cm3", round(s.Volume / 1000, 2), flush=True)
+        if d:
+            MeshPart.meshFromShape(Shape=s, LinearDeflection=0.05, AngularDeflection=0.25).write(os.path.join(d, "HexapodV2_" + n + ".stl"))
+            s.exportStep(os.path.join(d, "HexapodV2_" + n + ".step"))
+    if App.GuiUp:
+        g = App.newDocument("HexapodV2_Joint_v1")
+        for n, s in out.items():
+            g.addObject("Part::Feature", n).Shape = s
+        g.recompute()
+
+
+main()

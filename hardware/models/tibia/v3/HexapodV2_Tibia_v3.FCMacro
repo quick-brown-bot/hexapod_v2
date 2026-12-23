@@ -1,0 +1,187 @@
+# hexapod_v2 tibia v3: closed, faceted shank with a pale shin plate. Units mm, drawn in the Tibia_v2 body
+# frame (X towards the ground, -Y outwards, Z = 90 deg to the leg plane, knee axis at y = 30). See README.md.
+# Run in FreeCAD, or headless: TIB_OUT=<dir> FreeCADCmd HexapodV2_Tibia_v3.FCMacro
+import math, os
+import FreeCAD as App, Part, MeshPart
+V = App.Vector
+
+try:
+    HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    HERE = os.getcwd()
+MODEL = os.environ.get("HEXAPOD_MODEL", os.path.join(HERE, "..", "..", "hexapod_v2.FCStd"))
+
+ZC = -28.0
+W0, W1, W2 = (-15.0, 29.5), (24.0, 29.5), (63.6, 11.55)   # (x, half width) of the side facets
+SEAT0, SEAT1 = (0.0, -29.0), (63.6, -43.6)                # plane between shank and shin plate
+BROW, STEP_X = (1.64, -31.95), 2.20                        # knee face runs on over the plate's upper edge
+APEX, SHIN_END = (21.1, -47.2), (63.3, -47.0)             # outer facets of the plate; flush with the boot
+PLATE_START = 3.46                                        # along the seat, leaves a 1.2 gap to the knee
+PLATE_TOP = 0.78                                           # plate thickness at its upper edge
+LEAN = 0.55                                               # how much the plate's sides lean in
+GROOVE = 1.2                                              # shadow line around the plate
+X_BOOT = 63.6                                             # shank ends here, boot sleeve starts at 64
+X_END = 108.75
+PIN = (70.5, -37.75)                                      # boot screw, same place as in foot v2
+SCREWS = (24.0, 50.0)                                     # x on the seat plane
+SLOTS = ((-3.6, -8.0, 11.0), (2.4, -8.0, 12.5), (8.4, -8.0, 14.0))      # x, y of the upper end, length
+SLOT_W, SLOT_RAKE, SLOT_DEPTH = 3.0, 30.0, 2.0            # the slot family of cover v7; blind, through slots cost 7 g
+
+
+def prism(pts, z0=-40.0, z1=40.0):
+    p = [V(x, y, ZC + z0) for x, y in pts]
+    return Part.Face(Part.makePolygon(p + p[:1])).extrude(V(0, 0, z1 - z0))
+
+
+def cut_plane(s, a, b, c, inside):
+    """Remove everything on the far side of the plane through a, b, c."""
+    n = (b - a).cross(c - a).normalize()
+    if (inside - a).dot(n) > 0:
+        n = -n
+    box = Part.makeBox(400, 400, 200, V(-200, -200, 0))
+    box.Placement = App.Placement(a, App.Rotation(V(0, 0, 1), n))
+    return s.cut(box)
+
+
+def seat_dir():
+    d = V(SEAT1[0] - SEAT0[0], SEAT1[1] - SEAT0[1], 0).normalize()
+    return d, V(d.y, -d.x, 0)                             # along the leg, outwards
+
+
+def seat_y(x):
+    return SEAT0[1] + (SEAT1[1] - SEAT0[1]) * (x - SEAT0[0]) / (SEAT1[0] - SEAT0[0])
+
+
+def taper(s):
+    for (xa, wa), (xb, wb) in ((W0, W1), (W1, W2)):
+        for k in (1, -1):
+            s = cut_plane(s, V(xa, 0, ZC + k * wa), V(xb, 0, ZC + k * wb), V(xa, 9, ZC + k * wa), V(xa, 0, ZC))
+    return s
+
+
+def ring(x):
+    """Blade outline, identical to foot v2 so the same boot fits."""
+    back, front, hz = -46.2 + 0.27 * (x - 60), -32.2 + 0.0115 * (x - 60), 10.1 - 0.105 * (x - 60)
+    c = min(1.9, (front - back) / 2 - 0.3)
+    p = [(back, hz - c), (back + c, hz), (front - c, hz), (front, hz - c)]
+    p += [(y, -z) for y, z in reversed(p)]
+    p = [V(x, y, ZC + z) for y, z in p]
+    return Part.makePolygon(p + p[:1])
+
+
+def bevel(s, c=1.9):
+    """Chamfer the long edges of the shank. Built from wedges: OCC's own chamfer fails where the facets meet."""
+    outline = [(-14.75, 2.0), (-14.75, -2.5), BROW], [(14.75, 2.0), (14.75, -2.5), (24.0, -18.5), (44.0, -28.5), (X_BOOT + 9, -30.75)]
+    for pts, side in zip(outline, (1, -1)):
+        for k in (1, -1):
+            lines = []
+            for x, y in refine(pts):
+                lines.append(V(x, y, ZC + k * half(x)))
+            for p, q in zip(lines, lines[1:]):
+                t = (q - p).normalize()
+                n = V(t.y, -t.x, 0).normalize() * side                     # out of the shank, in the leg plane
+                if side > 0:
+                    n = -n if n.x > 0 else n
+                else:
+                    n = -n if n.x < 0 else n
+                z = V(0, 0, k)
+                tri = [o + v for o in (p,) for v in (n * 9 - z * (c + 9), n * 9 + z * 9, z * 9 - n * (c + 9))]
+                e = (q - p)
+                w = Part.Face(Part.makePolygon([v - t * .6 for v in tri + tri[:1]])).extrude(e + t * 1.2)
+                s = s.cut(w)
+    return s
+
+
+def half(x):
+    for (xa, wa), (xb, wb) in ((W0, W1), (W1, W2)):
+        if x <= xb:
+            break
+    return wa + (wb - wa) * (x - xa) / (xb - xa)
+
+
+def refine(pts):
+    out = [pts[0]]
+    for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+        if xa < W1[0] < xb:
+            out.append((W1[0], ya + (yb - ya) * (W1[0] - xa) / (xb - xa)))
+        out.append((xb, yb))
+    return out
+
+
+def screw(x, r, a, b):
+    """Cylinder across the seat plane at x, from a to b along the outward normal."""
+    n = seat_dir()[1]
+    return Part.makeCylinder(r, b - a, V(x, seat_y(x), ZC) + n * a, n)
+
+
+def shank():
+    doc = App.openDocument(MODEL, True)
+    hinge = [o for o in doc.Objects if o.Label == "HingeA_v3"][0].Tip.Shape.copy()
+    old = [o for o in doc.Objects if o.Label == "Tibia_v2"][0].Tip.Shape.copy()
+    App.closeDocument(doc.Name)
+    hinge.translate(V(0, 17, -42))
+    cap = old.common(Part.makeBox(60, 40, 120, V(-30, -2.6, -90)))         # seam to the hinge, unchanged
+
+    s = prism([(-14.75, -2.5), (14.75, -2.5), (24.0, -18.5), (44.0, -28.5), (X_BOOT, -30.25), SEAT1, (STEP_X, seat_y(STEP_X)), BROW])
+    s = taper(s)
+    s = bevel(s)
+    s = s.fuse([Part.makeLoft([ring(X_BOOT), ring(X_END)], True, True), cap, hinge])
+    for x, y, l in SLOTS:                                                  # raked like the slots in the cover
+        w, dx = SLOT_W / math.cos(math.radians(SLOT_RAKE)), l * math.tan(math.radians(SLOT_RAKE))
+        q = [(x, y), (x + w, y), (x + w + dx, y - l), (x + dx, y - l)]
+        s = s.cut([prism(q, W0[1] - SLOT_DEPTH, 40), prism(q, -40, SLOT_DEPTH - W0[1])])
+    for x in SCREWS:
+        s = s.cut([screw(x, 1.7, -40, 5), screw(x, 3.2, -40, -5)])
+    s = s.cut(Part.makeCylinder(1.7, 60, V(PIN[0], PIN[1], ZC - 30)))
+    return s.removeSplitter()
+
+
+def plate():
+    d, n = seat_dir()
+    a, b = V(*SEAT0, 0), V(*SEAT1, 0)
+    top = a + n * PLATE_TOP
+    s = prism([(a.x, a.y), (top.x, top.y), APEX, SHIN_END, (SHIN_END[0], seat_y(SHIN_END[0]))])
+    c = V(20, seat_y(20), ZC) + n * 2
+    k0 = [(W0, W1), (W1, W2)]
+    for (xa, wa), (xb, wb) in k0:
+        for k in (1, -1):
+            p = V(xa, seat_y(xa), ZC + k * wa)
+            q = V(xb, seat_y(xb), ZC + k * wb)
+            s = cut_plane(s, p, q, p + n * 10 - V(0, 0, 10 * LEAN * k), c)
+            u = V(0, 0, GROOVE * k)
+            s = cut_plane(s, p - u, q - u, p - u + n * 10 + V(0, 0, 10 * k), c)
+    s = cut_plane(s, a + d * PLATE_START, a + d * PLATE_START + V(0, 0, 5), a + d * PLATE_START + n * 10, c)
+    for x in SCREWS:
+        s = s.cut(screw(x, 2.0, -1, 6.5 if x < 40 else 4.2))               # M3 insert, 4.0 hole
+    return s.removeSplitter()
+
+
+def pose(s, r):
+    s = s.copy()
+    s.Placement = App.Placement(V(), r).multiply(s.Placement)
+    b = s.optimalBoundingBox(False)
+    s.translate(V(-b.XMin, -b.YMin, -b.ZMin))
+    return s
+
+
+def main():
+    k, p = shank(), plate()
+    for n, s in (("shank", k), ("plate", p)):
+        print(n, "valid", s.isValid(), "solids", len(s.Solids), "cm3", round(s.Volume / 1000, 2), flush=True)
+    print("overlap mm3", round(k.common(p).Volume, 3), flush=True)
+    kp = pose(k, App.Rotation())                                           # on its side, like Leg.stl
+    pp = pose(p, App.Rotation(seat_dir()[1], V(0, 0, 1)))                  # seat face on the bed
+    out = os.environ.get("TIB_OUT")
+    if out:
+        for n, s in (("HexapodV2_Tibia_v3_Shank", kp), ("HexapodV2_Tibia_v3_ShinPlate", pp), ("shank_frame", k), ("plate_frame", p)):
+            MeshPart.meshFromShape(Shape=s, LinearDeflection=0.05, AngularDeflection=0.25).write(os.path.join(out, n + ".stl"))
+        for n, s in (("Shank", kp), ("ShinPlate", pp)):
+            s.exportStep(os.path.join(out, "HexapodV2_Tibia_v3_%s.step" % n))
+    if App.GuiUp:
+        d = App.newDocument("HexapodV2_Tibia_v3")
+        for n, s in (("Shank", k), ("ShinPlate", p)):
+            d.addObject("Part::Feature", n).Shape = s
+        d.recompute()
+
+
+main()
