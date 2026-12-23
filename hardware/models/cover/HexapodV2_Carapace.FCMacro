@@ -1,0 +1,205 @@
+# HexapodV2_Carapace.FCMacro - Concept A (Carapace) with detailing in the Femur_v2 design language:
+#   vent grooves  : 4 slots 30 x 3 mm, 1 mm deep, 4 mm pitch
+#   pin-stripes   : pair of 2 mm grooves, 12 mm apart, 1 mm deep
+#   badge         : raised octagon (1 mm) with recessed ">>" chevrons, pointing forward (+X)
+# Body frame: X forward, Y left, Z up. Top plate surface Z = 40. Max height Z = 170.
+import math, os
+import FreeCAD as App, Part
+from FreeCAD import Vector as V, Matrix
+
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+_lib = {"NO_AUTORUN": True, "__name__": "shells_lib"}
+for _cand in ("HexapodV2_Shells.FCMacro", "shells.py"):     # keep both macros in the same folder
+    if os.path.exists(os.path.join(_HERE, _cand)):
+        exec(open(os.path.join(_HERE, _cand)).read(), _lib)
+        break
+else:
+    raise RuntimeError("Put HexapodV2_Shells.FCMacro next to this macro")
+octa, loft, box, finish, cameras = _lib["octa"], _lib["loft"], _lib["box"], _lib["finish"], _lib["cameras"]
+TOP, WALL = _lib["TOP"], _lib["WALL"]
+_lib["CAM_BASELINE"] = 64.0          # stereo baseline, lens centre to lens centre
+
+GROOVE_D = 1.0
+
+# ---------- local face frames ----------
+def frame(face, solid_center, along=V(1, 0, 0)):
+    c = face.CenterOfMass
+    u0, v0 = face.Surface.parameter(c)
+    n = face.normalAt(u0, v0)
+    if n.dot(c - solid_center) < 0:
+        n = n * -1
+    u = along - n * along.dot(n)
+    if u.Length < 1e-6:
+        u = V(0, 1, 0) - n * n.y
+    u.normalize()
+    v = n.cross(u)
+    return c, u, v, n
+
+def to_face(shape, fr, du=0.0, dv=0.0):
+    c, u, v, n = fr
+    o = c + u * du + v * dv
+    m = Matrix(u.x, v.x, n.x, o.x, u.y, v.y, n.y, o.y, u.z, v.z, n.z, o.z, 0, 0, 0, 1)
+    s = shape.copy(); s.transformShape(m)
+    return s
+
+def lbox(u0, u1, v0, v1, n0, n1):
+    return Part.makeBox(u1 - u0, v1 - v0, n1 - n0, V(u0, v0, n0))
+
+# ---------- detail primitives (in face-local u,v,n; n = outward) ----------
+def vent_group(n_slots=4, length=30.0, h=3.0, pitch=4.0, depth=GROOVE_D):
+    total = (n_slots - 1) * pitch + h
+    return [lbox(-length / 2, length / 2, -total / 2 + i * pitch, -total / 2 + i * pitch + h, -depth, 1.0) for i in range(n_slots)]
+
+def pin_stripes(length, gap=12.0, w=2.0, depth=GROOVE_D):
+    return [lbox(-length / 2, length / 2, s * gap / 2 - w / 2, s * gap / 2 + w / 2, -depth, 1.0) for s in (1, -1)]
+
+def octagon_prism(across, h, n0=0.0):
+    r = across / 2 / math.cos(math.pi / 8)
+    pts = [V(r * math.cos(math.pi / 8 + k * math.pi / 4), r * math.sin(math.pi / 8 + k * math.pi / 4), n0) for k in range(8)]
+    return Part.Face(Part.makePolygon(pts + [pts[0]])).extrude(V(0, 0, h))
+
+def chevron(size, stroke, n0, h):
+    s, t = size / 2, stroke
+    pts = [V(-s * 0.55, s, n0), V(-s * 0.55 + t, s, n0), V(s * 0.45 + t, 0, n0), V(-s * 0.55 + t, -s, n0),
+           V(-s * 0.55, -s, n0), V(s * 0.45, 0, n0)]
+    return Part.Face(Part.makePolygon(pts + [pts[0]])).extrude(V(0, 0, h))
+
+def badge(across=15.0, raise_=1.0):
+    """Raised octagon with recessed '>>' (points along +u = forward)."""
+    b = octagon_prism(across, raise_, 0.0)
+    for off in (-across * 0.14, across * 0.14):
+        ch = chevron(across * 0.55, across * 0.13, raise_ - 0.6, 1.0)
+        ch.translate(V(off, 0, 0))
+        b = b.cut(ch)
+    return b
+
+def hatch(lu, lv, border=3.0, depth=1.0, screw_d=4.0):
+    """Recessed access-panel outline + screw-head dimples at the corners."""
+    outer = lbox(-lu / 2, lu / 2, -lv / 2, lv / 2, -depth, 1.0)
+    inner = lbox(-lu / 2 + border, lu / 2 - border, -lv / 2 + border, lv / 2 - border, -depth - 1, 2.0)
+    cut = [outer.cut(inner)]
+    for su in (1, -1):
+        for sv in (1, -1):
+            cut.append(Part.makeCylinder(screw_d / 2, 2.0, V(su * (lu / 2 - border - 3.5), sv * (lv / 2 - border - 3.5), -depth)))
+    return cut
+
+def faces_where(solid, pred, along=V(1, 0, 0)):
+    cen = solid.BoundBox.Center
+    out = []
+    for f in solid.Faces:
+        if f.Area < 400:
+            continue
+        fr = frame(f, cen, along)
+        if pred(f, fr):
+            out.append((f, fr))
+    return out
+
+# ---------- build ----------
+def carapace_v2():
+    parts = []
+    secs_o = [octa(122, 77, 16, TOP), octa(118, 73, 22, TOP + 30, -4),
+              octa(96, 58, 26, TOP + 62, -12), octa(52, 30, 16, TOP + 84, -18)]
+    outer = loft(secs_o)
+    inner = loft([octa(122 - WALL, 77 - WALL, 15, TOP - 2), octa(118 - WALL, 73 - WALL, 21, TOP + 30, -4),
+                  octa(96 - WALL, 58 - WALL, 25, TOP + 62 - WALL, -12), octa(52 - WALL, 30 - WALL, 15, TOP + 84 - WALL, -18)])
+    cuts, adds = [], []
+
+    def side(f, fr, zlo, zhi, sy):
+        c, u, v, n = fr
+        return zlo < c.z < zhi and n.y * sy > 0.85 and abs(n.x) < 0.3
+
+    for sy in (1, -1):
+        # lower side panels: femur pin-stripes running fore-aft
+        for f, fr in faces_where(outer, lambda f, fr: side(f, fr, TOP, TOP + 30, sy)):
+            cuts += [to_face(s, fr, du=-6) for s in pin_stripes(150)]
+        # mid side panels: vent group at the rear, forward-pointing badge at the front
+        for f, fr in faces_where(outer, lambda f, fr: side(f, fr, TOP + 30, TOP + 62, sy)):
+            cuts += [to_face(s, fr, du=-52) for s in vent_group()]
+            cuts += [to_face(s, fr, du=-14) for s in vent_group()]
+            adds.append(to_face(badge(22.0), fr, du=40))
+    # upper rear facet: through-vents (real airflow) in the femur slot pattern, two groups
+    for f, fr in faces_where(outer, lambda f, fr: fr[3].x < -0.85 and abs(fr[3].y) < 0.3 and TOP + 30 < fr[0].z < TOP + 62, along=V(0, 1, 0)):
+        for dv in (-22, 22):
+            cuts += [to_face(s, fr, du=dv) for s in vent_group(depth=WALL + 2)]
+    # lower rear facet: pin-stripes + small badge (points forward => reads as tail)
+    for f, fr in faces_where(outer, lambda f, fr: fr[3].x < -0.9 and TOP < fr[0].z < TOP + 30, along=V(0, 1, 0)):
+        cuts += [to_face(s, fr) for s in pin_stripes(90, gap=10)]
+    # top deck: twin recessed access hatches flanking the spine
+    for f, fr in faces_where(outer, lambda f, fr: fr[3].z > 0.99 and fr[0].z > TOP + 80):
+        for dv in (15.5, -15.5):
+            cuts += [to_face(s, fr, du=-4, dv=dv) for s in hatch(80, 22)]
+    sh = outer.cut(inner)
+    for c_ in cuts:
+        sh = sh.cut(c_)
+    for a in adds:
+        sh = sh.fuse(a)
+    # dorsal spine fin with femur grooves along both faces + a forward chevron cut-through
+    fin = loft([Part.makePolygon([V(-70, -3, TOP + 80), V(30, -3, TOP + 80), V(-10, -3, TOP + 96), V(-70, -3, TOP + 96), V(-70, -3, TOP + 80)]),
+                Part.makePolygon([V(-70, 3, TOP + 80), V(30, 3, TOP + 80), V(-10, 3, TOP + 96), V(-70, 3, TOP + 96), V(-70, 3, TOP + 80)])])
+    for sy in (1, -1):
+        for i in range(3):
+            y0 = 2.4 if sy > 0 else -3.4
+            fin = fin.cut(box(-62, -22, y0, y0 + 1.0, TOP + 85 + i * 3.5, TOP + 86.5 + i * 3.5))
+    sh = sh.fuse(fin)
+
+    # head (same envelope as concept A)
+    hx0, hx1 = 92, 150
+    head = loft([Part.makePolygon([V(hx0, -44, TOP + 6), V(hx0, 44, TOP + 6), V(hx0, 44, TOP + 66), V(hx0, -44, TOP + 66), V(hx0, -44, TOP + 6)]),
+                 Part.makePolygon([V(hx1, -43, TOP + 16), V(hx1, 43, TOP + 16), V(hx1 - 10, 40, TOP + 56), V(hx1 - 10, -40, TOP + 56), V(hx1, -43, TOP + 16)])])
+    head_in = loft([Part.makePolygon([V(hx0 - 1, -41, TOP + 9), V(hx0 - 1, 41, TOP + 9), V(hx0 - 1, 41, TOP + 63), V(hx0 - 1, -41, TOP + 63), V(hx0 - 1, -41, TOP + 9)]),
+                    Part.makePolygon([V(hx1 - WALL - 1, -40, TOP + 19), V(hx1 - WALL - 1, 40, TOP + 19), V(hx1 - 12.5, 37, TOP + 53), V(hx1 - 12.5, -37, TOP + 53), V(hx1 - WALL - 1, -40, TOP + 19)])])
+    shell_f = finish(sh.cut(head))
+    sol = sorted(shell_f.Solids, key=lambda x: x.Volume, reverse=True)
+    parts.append(("Shell", sol[0], "shell"))
+    front_sill = sol[1:]          # flange strip under the head -> becomes part of the head (2 front bolts)
+    hcuts, hadds = [], []
+    for sy in (1, -1):
+        for f, fr in faces_where(head, lambda f, fr, sy=sy: fr[3].y * sy > 0.8):
+            hcuts += [to_face(s, fr, du=-8, dv=-6) for s in pin_stripes(30, gap=10)]
+            hadds.append(to_face(badge(15.0), fr, du=-6, dv=12))
+    # top of head: vent group (femur pattern) running across
+    for f, fr in faces_where(head, lambda f, fr: fr[3].z > 0.7):
+        hcuts += [to_face(s, fr, du=-6) for s in vent_group(length=40)]
+    zc = TOP + 38
+    head = head.cut(head_in)
+    for c_ in hcuts:
+        head = head.cut(c_)
+    for a in hadds:
+        head = head.fuse(a)
+    # the head front face is sloped: x(z) runs from hx1 at TOP+16 to hx1-10 at TOP+56
+    def fx(z):
+        return hx1 - 10.0 * (z - (TOP + 16)) / 40.0
+    def slanted_band(z0, z1, depth, y0, y1):
+        q = [V(fx(z0) - depth, y0, z0), V(fx(z1) - depth, y0, z1), V(fx(z1) + 12, y0, z1), V(fx(z0) + 12, y0, z0)]
+        return Part.Face(Part.makePolygon(q + [q[0]])).extrude(V(0, y1 - y0, 0))
+    # recessed visor band across the face, cameras sit in it
+    head = head.cut(slanted_band(zc - 12, zc + 12, 1.0, -40, 40))
+    ports, lenses = cameras(fx(zc) - 1.0, zc)
+    for p in ports:
+        head = head.cut(p)
+    # brow pin-stripes above the visor (femur double groove, 2 mm wide, 4 mm apart here)
+    for dz in (15, 19):
+        head = head.cut(slanted_band(zc + dz, zc + dz + 2, GROOVE_D, -30, 30))
+    for p in front_sill:
+        head = head.fuse(p)
+    parts.append(("Head", head.removeSplitter(), "shell"))
+    strip = slanted_band(zc - 11.5, zc - 9.5, 1.0, -38, 38).common(slanted_band(zc - 11.5, zc - 9.5, 1.0, -38, 38).cut(slanted_band(zc - 12, zc - 9, 0.4, -40, 40)))
+    parts.append(("VisorStrip", strip, "accent"))
+    parts += lenses
+    return parts
+
+COL = {"shell": (0.92, 0.92, 0.90), "accent": (0.95, 0.45, 0.08), "glass": (0.06, 0.08, 0.10)}
+
+def build(doc):
+    g = doc.addObject("App::DocumentObjectGroup", "Shell_A_Carapace_v2")
+    objs = []
+    for n, s, kind in carapace_v2():
+        o = doc.addObject("Part::Feature", "Carapace_" + n); o.Shape = s; g.addObject(o)
+        if App.GuiUp:
+            o.ViewObject.ShapeColor = COL[kind]
+        objs.append(o)
+    return objs
+
+if App.GuiUp and not globals().get("NO_AUTORUN"):
+    doc = App.ActiveDocument or App.newDocument("HexapodCarapace")
+    build(doc); doc.recompute()

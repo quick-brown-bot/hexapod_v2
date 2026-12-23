@@ -1,0 +1,163 @@
+# HexapodV2_Assemble.FCMacro
+# Builds a full hexapod_v2 assembly (neutral pose) from the existing parts in hexapod_v2.FCStd.
+# Leg frame L: origin on the coxa axis at femur-axis height, X out, Y tangent, Z up.
+import math, sys, os, traceback
+import FreeCAD as App, Part
+from FreeCAD import Vector as V, Matrix
+
+import tempfile
+HERE = "/home/claude/hex2"
+SRC = os.path.join(HERE, "hexapod_v2.FCStd") if os.path.isdir(HERE) else \
+      os.path.expanduser("~/code/hexapod_v2/hardware/models/hexapod_v2.FCStd")
+OUT = os.path.join(os.path.dirname(SRC), "hexapod_v2_assembly.FCStd")
+RENDER = os.path.isdir(HERE)          # preview images only in the build sandbox
+
+def M(cols, t):
+    """Matrix from three column vectors (images of local x,y,z) + translation."""
+    m = Matrix()
+    (m.A11, m.A21, m.A31), (m.A12, m.A22, m.A32), (m.A13, m.A23, m.A33) = cols
+    m.A14, m.A24, m.A34 = t
+    return m
+
+def xf(shape, *mats):
+    s = shape.copy()
+    for m in mats:
+        s.transformShape(m)
+    return s
+
+def tr(x, y, z):
+    return M(((1, 0, 0), (0, 1, 0), (0, 0, 1)), (x, y, z))
+
+def rotz(deg, t=(0, 0, 0)):
+    a = math.radians(deg); c, s = math.cos(a), math.sin(a)
+    return M(((c, s, 0), (-s, c, 0), (0, 0, 1)), t)
+
+src = App.openDocument(SRC)
+def tip(name):
+    return src.getObject(name).Tip.Shape.copy()
+
+HINGE, FEMUR, TIBIA, BOOT = tip("Body015"), tip("Body016"), tip("Body017"), tip("Body021")
+BOTTOM, TOP, CORNER, SIDE = tip("Body005"), tip("Body003"), tip("Body006"), tip("Body007")
+
+# ---- measured geometry (see notes) ----
+HINGE_AXIS_Y, HINGE_FACE_Y, HINGE_BOLT_Z = 13.0, -17.2, 16.0
+COXA = 2 * (HINGE_AXIS_Y - HINGE_FACE_Y)                 # 60.4
+KNEE_F = V(-10.5, -79.5, 0)                              # knee axis in femur frame
+FEMUR_L = KNEE_F.Length                                  # 80.19
+KNEE_X = COXA + FEMUR_L
+TIBIA_IN_HINGE = V(0, -17, 42)                           # from your Leg layout
+BOOT_IN_HINGE = V(108.7, -49.5, 14)
+TIP_IN_HINGE = V(109.7, -49.5, 14)
+L_TO_GLOBAL_Z = 16.0                                     # femur-axis height: hinge pin plate sits on the top plate (z=40)
+
+# hinge #1 on the coxa servo (axis vertical)
+M1 = M(((0, 1, 0), (-1, 0, 0), (0, 0, 1)), (13, 0, -16))   # horn plate below the body
+# hinge #2, bolted back-to-back at 90 deg (axis along L-Y at x = COXA)
+M2 = M(((0, 0, 1), (1, 0, 0), (0, 1, 0)), (COXA - 13, -16, 0))
+# femur: local Z -> -Y, hip->knee -> +X
+u = V(KNEE_F); u.normalize()
+w = V(0, 0, 1).cross(u)
+MF = M(((u.x, 0, w.x), (u.y, 0, w.y), (0, -1, 0)), (COXA, -8, 0))
+# hinge #3 on the tibia servo, rotated so knee->tip points straight down
+d = TIP_IN_HINGE - V(0, HINGE_AXIS_Y, 14)
+phi = math.atan2(d.y, d.x); c, s = math.cos(phi), math.sin(phi)
+M3 = M(((s, 0, -c), (-c, 0, -s), (0, 1, 0)), (KNEE_X + 13 * c, -16, 13 * s))
+TIBIA_L = d.Length
+
+def servo():
+    body = Part.makeBox(40.5, 20, 39.5, V(-30.2, -10, -28.5))
+    flange = Part.makeBox(54, 19, 2.5, V(-37, -9.5, 0))
+    boss = Part.makeCylinder(6, 5.5, V(0, 0, 11))
+    horn = Part.makeCylinder(10.5, 4, V(0, 0, 16.5))
+    return body.fuse([flange, boss]).removeSplitter(), horn
+SERVO, HORN = servo()
+MS_COXA = M(((1, 0, 0), (0, -1, 0), (0, 0, -1)), (0, 0, -8))   # shaft down
+MS_FEM_F = M(((0, 1, 0), (-1, 0, 0), (0, 0, 1)), (0, 0, 0))
+dk = V(-0.2588, -0.9659, 0)
+MS_TIB_F = M(((dk.x, dk.y, 0), (-dk.y, dk.x, 0), (0, 0, 1)), (KNEE_F.x, KNEE_F.y, 0))
+
+def leg_parts():
+    p = []
+    p.append(("HingeA_coxa", xf(HINGE, M1), "print"))
+    p.append(("HingeA_femur", xf(HINGE, M2), "print"))
+    p.append(("Femur_v2", xf(FEMUR, MF), "print"))
+    p.append(("HingeA_tibia", xf(HINGE, M3), "print"))
+    p.append(("Tibia_v2", xf(TIBIA, tr(*TIBIA_IN_HINGE), M3), "print"))
+    p.append(("Boot", xf(BOOT, tr(*BOOT_IN_HINGE), M3), "boot"))
+    p.append(("Servo_coxa", xf(SERVO, MS_COXA), "servo"))
+    p.append(("Horn_coxa", xf(HORN, MS_COXA), "horn"))
+    p.append(("Servo_femur", xf(SERVO, MS_FEM_F, MF), "servo"))
+    p.append(("Horn_femur", xf(HORN, MS_FEM_F, MF), "horn"))
+    p.append(("Servo_tibia", xf(SERVO, MS_TIB_F, MF), "servo"))
+    p.append(("Horn_tibia", xf(HORN, MS_TIB_F, MF), "horn"))
+    return p
+
+# ---- body: plates + mounts mirrored to all positions ----
+CORNER_PL = V(-108.74, -63.74, 4); SIDE_PL = V(0, -60, 4)
+CORNER_AXIS = CORNER_PL                   # coxa axis = top-plate pivot hole (-108.7, -63.7)
+SIDE_AXIS = SIDE_PL + V(0, -7.0, 0)      # from flange-hole pattern: (0, -67)
+corner_rr = CORNER.copy(); corner_rr.translate(CORNER_PL)
+side_r = SIDE.copy(); side_r.translate(SIDE_PL)
+def mir(s, nx, ny):
+    r = s
+    if nx: r = r.mirror(V(0, 0, 0), V(1, 0, 0))
+    if ny: r = r.mirror(V(0, 0, 0), V(0, 1, 0))
+    return r
+body = [("BottomPlate", BOTTOM, "plate"), ("TopPlate", TOP, "plate"),
+        ("CornerMount_RR", corner_rr, "mount"), ("CornerMount_FR", mir(corner_rr, 1, 0), "mount"),
+        ("CornerMount_RL", mir(corner_rr, 0, 1), "mount"), ("CornerMount_FL", mir(corner_rr, 1, 1), "mount"),
+        ("SideMount_R", side_r, "mount"), ("SideMount_L", mir(side_r, 0, 1), "mount")]
+
+# legs, firmware order 0..5 = FL, ML, RL, FR, MR, RR (front = +X)
+cx, cy = -CORNER_AXIS.x, -CORNER_AXIS.y
+MOUNTS = [("L0_FL", cx, cy, 45), ("L1_ML", 0, -SIDE_AXIS.y, 90), ("L2_RL", -cx, cy, 135),
+          ("L3_FR", cx, -cy, -45), ("L4_MR", 0, SIDE_AXIS.y, -90), ("L5_RR", -cx, -cy, -135)]
+
+COL = {"plate": (0.85, 0.85, 0.87), "mount": (0.95, 0.45, 0.08), "print": (0.25, 0.27, 0.30),
+       "boot": (0.05, 0.05, 0.05), "servo": (0.10, 0.25, 0.60), "horn": (0.9, 0.9, 0.9)}
+
+def build():
+    doc = App.newDocument("hexapod_v2_assembly")
+    colors = {}
+    def add(name, shape, kind, grp):
+        o = doc.addObject("Part::Feature", name); o.Shape = shape; grp.addObject(o)
+        colors[o.Name] = COL[kind]; o.addProperty("App::PropertyString", "Kind"); o.Kind = kind
+        return o
+    gb = doc.addObject("App::DocumentObjectGroup", "Body")
+    for n, s, k in body:
+        add(n, s, k, gb)
+    lp = leg_parts()
+    for name, mx, my, yaw in MOUNTS:
+        g = doc.addObject("App::DocumentObjectGroup", "Leg_" + name)
+        place = rotz(yaw, (mx, my, L_TO_GLOBAL_Z))
+        for pn, s, k in lp:
+            add("%s_%s" % (pn, name), xf(s, place), k, g)
+    doc.recompute()
+    return doc, colors
+
+def main():
+    log = open(os.path.join(tempfile.gettempdir(), "hexapod_assemble.log"), "w", encoding="utf-8")
+    try:
+        doc, colors = build()
+        log.write("coxa %.2f femur %.2f tibia %.2f  corner axis %s side axis %s\n" % (COXA, FEMUR_L, TIBIA_L, CORNER_AXIS, SIDE_AXIS))
+        log.write("foot tip z = %.1f\n" % (L_TO_GLOBAL_Z - TIBIA_L))
+        if App.GuiUp:
+            import FreeCADGui as Gui
+            for n, cc in colors.items():
+                doc.getObject(n).ViewObject.ShapeColor = cc
+            v = Gui.getDocument(doc.Name).ActiveView
+            if RENDER:
+                for nm in ("viewIsometric", "viewFront", "viewTop", "viewRight"):
+                    getattr(v, nm)(); v.fitAll()
+                    v.saveImage(os.path.join(HERE, "A_%s.png" % nm), 1400, 1000, "White")
+            v.viewIsometric(); v.fitAll()
+            doc.saveAs(OUT)
+        log.write("DONE\n")
+    except Exception:
+        traceback.print_exc(file=log)
+    log.close()
+    if App.GuiUp and RENDER:
+        os._exit(0)
+
+if globals().get('RUN_MAIN', True):
+    main()

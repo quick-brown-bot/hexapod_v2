@@ -1,0 +1,471 @@
+# HexapodV2_Cover_v5.FCMacro - low "side-pod" quick-release cover + electronics deck for hexapod_v2
+# Needs HexapodV2_Carapace.FCMacro and HexapodV2_Shells.FCMacro in the same folder (detail helpers).
+# Body frame: X forward, Y left, Z up. Top plate surface Z = 40.
+#
+# Layout (all boards on the ELECTRONICS DECK, bolted to the top plate; the cover lifts straight off):
+#   centre corridor : Jetson Nano (front, partly inside the head) + MainBoard lengthwise behind it
+#   side pods       : 6 LegBoards flat on 4 mm standoffs (their own M3 holes), 3 per side, each above its own leg
+# Quick release     : 4 x magnet joints (2 front, 2 rear), 10x4x3 block magnets, rectangular nub-in-recess locators
+# Print fit         : shell <= 250 x 220 (X x Y), deck likewise, head printed separately.
+import math, os
+import FreeCAD as App, Part
+from FreeCAD import Vector as V
+
+_HERE = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
+_c = {"NO_AUTORUN": True, "__name__": "carapace_lib"}
+for _cand in ("HexapodV2_Carapace.FCMacro", "carapace_v2.py"):
+    _p = os.path.join(_HERE, _cand)
+    if not os.path.exists(_p):
+        _p = os.path.join("/home/claude/shell", _cand)
+    if os.path.exists(_p):
+        _c["__file__"] = _p
+        exec(open(_p).read(), _c)
+        break
+L = _c["_lib"]
+octa, loft, box = L["octa"], L["loft"], L["box"]
+to_face, lbox = _c["to_face"], _c["lbox"]
+vent_group, pin_stripes, badge, hatch, faces_where = _c["vent_group"], _c["pin_stripes"], _c["badge"], _c["hatch"], _c["faces_where"]
+octagon_prism = _c["octagon_prism"]
+L["CAM_BASELINE"] = 64.0
+cameras = L["cameras"]
+
+TOP, WALL = 40.0, 2.4
+# ---------------- hull + pods ----------------
+HULL = [(122, 78.3, 16, TOP, 0), (121.5, 78.2, 16, TOP + 26, 0), (113, 62, 18, TOP + 60, -3), (84, 44, 14, TOP + 74, -8)]
+POD_X0, POD_X1, POD_Y, POD_CH = -121.0, 86.0, 105.5, 8.0      # pod plan extent (each side), outer half-width
+POD_LOW, POD_TOP, POD_KNEE = 50.6, 93.0, 72.0               # roof clears vertical servo plugs + cable bend                     # pod bottom edge, roof, outer-wall knee
+LEG_AXES = [(108.7, 63.7), (0, 67.0), (-108.7, 63.7), (108.7, -63.7), (0, -67.0), (-108.7, -63.7)]
+NOTCH_R, NOTCH_TOP = 29.0, TOP + 8.0
+# ---------------- deck + boards ----------------
+DECK_Z0, DECK_T = TOP + 10.6, 3.0
+FLOOR = DECK_Z0 + DECK_T                                           # 53.6
+DECK_FEET = [(sx * 69, sy * 47.5) for sx in (1, -1) for sy in (1, -1)] + \
+            [(sx * 29, sy * 47.5) for sx in (1, -1) for sy in (1, -1)] + [(0, 20), (0, -20)]
+JETSON = (19, 119, -38.5, 40.5)
+JETSON_HOLES = [(69 + sx * 43, 1.0 + sy * 29) for sx in (1, -1) for sy in (1, -1)]    # 86 x 58 M2.5 - verify
+# MainBoard (hardware/mainboard/mainboard.kicad_pcb, 100.97 x 50.8): ESP32 on top, 6 x RJ25 underneath.
+# KiCad -> body frame: X = kx - 202.58, Y = 76.2 - ky (ESP32 side up, the J3/J4 edge towards +Y).
+MAINB = (-100.98, -0.02, -25.4, 25.4)
+PCB_Z = FLOOR + 15.0                      # underside of the PCB = top of the 15 mm standoffs
+MAIN_HOLES = [(-98.08, 23.2), (-98.08, -16.8), (-3.58, 13.2), (-3.58, -6.8)]   # 4 of its 10 x 3.2 mm edge holes (others: spare)
+# RJ25 bodies under the board: (x0, x1, y0, y1, mouth direction). The 4 end jacks face INWARD, J3/J4 face +Y.
+MAIN_JACKS = [(-24.5, -11.5, -23.0, -10.8, (-1, 0)),   # J1
+              (-24.5, -11.5, -6.5, 5.7, (-1, 0)),      # J2
+              (-88.1, -75.1, -11.5, 0.7, (1, 0)),      # J5
+              (-88.1, -75.1, -28.0, -15.8, (1, 0)),    # J6
+              (-24.1, -11.9, 8.6, 21.6, (0, 1)),       # J3
+              (-87.2, -75.0, 8.7, 21.7, (0, 1))]       # J4
+MAIN_J7 = (-56.8, -45.3, 16.5, 25.3)                   # 5 V screw terminal (underneath, +Y edge)
+MAIN_ESP32 = (-65.3, -36.4, -20.9, 18.3)
+
+def main_plug_envelopes():
+    """18 mm RJ25 plug keep-outs in front of every MainBoard jack mouth."""
+    e = []
+    for x0, x1, y0, y1, (dx, dy) in MAIN_JACKS:
+        z0 = PCB_Z - 13.5
+        if dx:
+            xm = x1 if dx > 0 else x0
+            e.append(Part.makeBox(18, y1 - y0 - 1, 13.5, V(xm if dx > 0 else xm - 18, y0 + 0.5, z0)))
+        else:
+            e.append(Part.makeBox(x1 - x0 - 1, 18, 13.5, V(x0 + 0.5, y1, z0)))
+    return e
+# LegBoards (hardware/legboard/legboard.kicad_pcb, 40.64 x 59.71, vertical 3-pin servo headers), screwed to deck standoffs.
+#   Board coords: lx = kx - 101.6, ly = ky - 25.4 (KiCad, y DOWN -> the maps below include the mirror back to a top view)
+#   rot "p90": X = px1 - ly, Y = py1 - lx  (headers to the rear, RJ on the +Y long edge)
+#   rot "m90": X = px0 + ly, Y = py0 + lx  (headers to the front, RJ on the -Y long edge)
+#   A edge (ly = 59.7): femur J3 / tibia J4      B edge (ly = 0): coxa J2 + power terminal J5      RJ25 J1 on lx = 0
+#   "tray" = 62 x 43 footprint rectangle the board sits centred in. PCB gaps along each side: rear-middle 6.0, middle-front
+#   5.1 mm - the B-edge power wires (screw terminal, entry facing the gap) turn down into a deck slot within 5 mm.
+BOARDS = [
+    dict(name="RL", tray=(-112.6, -50.6, 40.25, 83.25),   rot="p90"),   # headers -> rear culvert, RJ -> pod wall
+    dict(name="ML", tray=(-46.9, 15.1, 50, 93),           rot="m90"),   # headers forward (next to its leg), RJ -> corridor
+    dict(name="FL", tray=(17.9, 79.9, 55.85, 98.85),      rot="m90"),   # headers -> front culvert, RJ -> corridor (clear of the Jetson)
+    dict(name="RR", tray=(-112.6, -50.6, -95, -52),       rot="p90"),   # headers -> rear culvert, RJ -> corridor
+    dict(name="MR", tray=(-46.9, 15.1, -83.25, -40.25),   rot="m90"),   # headers forward, RJ -> pod wall
+    dict(name="FR", tray=(17.9, 79.9, -83.25, -40.25),    rot="m90"),   # headers -> front culvert, RJ -> pod wall
+]
+LB_HOLES = [(2.9, 57.1), (37.9, 57.1), (12.4, 29.86), (28.4, 29.86)]   # 2 corner + 2 middle holes (3.2 mm); B-edge hole unused
+BOARD_STANDOFF = 4.0                       # printed standoffs on the deck, M3 heat-set inserts
+LEGB = [b["tray"] for b in BOARDS]
+BOARD_W, BOARD_L, PCB_INSET = 40.6, 59.7, 1.15
+PCB_TOP = FLOOR + BOARD_STANDOFF + 1.6
+PLUG_H = 8.5 + 14.0 + 8.0              # vertical header + Dupont plug + cable bend above the PCB
+POWER_LX = (27.5, 37.5)                # power terminal span along the B edge
+
+def board_map(b):
+    x0, x1, y0, y1 = b["tray"]
+    px0, px1, py0, py1 = x0 + PCB_INSET, x1 - PCB_INSET, y0 + PCB_INSET, y1 - PCB_INSET
+    if b["rot"] == "p90":
+        return lambda lx, ly: (px1 - ly, py1 - lx)
+    return lambda lx, ly: (px0 + ly, py0 + lx)
+
+def board_box(b, lx0, lx1, ly0, ly1, z0, z1):
+    f = board_map(b)
+    (ax, ay), (bx, by) = f(lx0, ly0), f(lx1, ly1)
+    return Part.makeBox(abs(bx - ax), abs(by - ay), z1 - z0, V(min(ax, bx), min(ay, by), z0))
+TRAY_LIP = 4.0
+# Magnet joints: deck tower (recess + magnet) under a shell boss (nub + magnet). (x, y, angle of the magnet's long axis)
+MAGNETS = [(-112.3, 25.0, 90), (-112.3, -23.0, 90),     # rear: bosses grow out of the rear wall
+           (100.0, 50.5, 0), (100.0, -50.5, 0)]          # front: pillars from the hull roof, beside the head, inboard of the front cable risers
+MAG_L, MAG_W, MAG_T = 10.0, 4.0, 3.0      # block magnet; the 10 x 4 face is the pole face (magnetised through 3 mm)
+MAG_FIT = 0.3                             # pocket clearance (glue the magnets in, mind the polarity!)
+NUB_L, NUB_W, NUB_H = 13.0, 7.0, 1.2      # locating nub under the shell boss (magnet sits flush in it)
+REC_D, REC_CLR = 1.0, 0.25                # recess depth in the deck tower, side clearance
+TOWER_L, TOWER_W = 16.0, 10.0             # tower / boss footprint
+MAG_Z = FLOOR + 12.0                      # joint plane (deck tower top); shell boss face sits 0.5 above it
+FAN_X, FAN_Y, FAN_BORE = 50.0, 0.0, 18.5        # 40x40x10 mm 5 V exhaust fan under the roof, above the Jetson
+
+def hull_loft(secs):
+    return loft([octa(a, b, c, z, dx) for a, b, c, z, dx in secs])
+
+def hull_cavity():
+    return hull_loft([(a - WALL, b - WALL, max(c - 1, 4), z - (2 if i == 0 else 0) - (WALL if i == len(HULL) - 1 else 0), dx)
+                      for i, (a, b, c, z, dx) in enumerate(HULL)])
+
+def plan_prism(x0, x1, yin, yout, ch, z0, z1, sy):
+    pts = [(x0, yin), (x0, yout - ch), (x0 + ch, yout), (x1 - ch, yout), (x1, yout - ch), (x1, yin)]
+    q = [V(x, sy * y, z0) for x, y in pts]
+    f = Part.Face(Part.makePolygon(q + [q[0]]))
+    s = f.extrude(V(0, 0, z1 - z0))
+    if s.Volume < 0:
+        s.reverse()
+    return s
+
+def yz_prism(pts, x0, x1, sy):
+    q = [V(x0, sy * y, z) for y, z in pts]
+    s = Part.Face(Part.makePolygon(q + [q[0]])).extrude(V(x1 - x0, 0, 0))
+    if s.Volume < 0:
+        s.reverse()
+    return s
+
+def pod(sy, inset=0.0):
+    w = inset
+    prof = [(46 - (6 if w else 0), POD_LOW - (6 if w else 0)), (POD_Y - w, POD_LOW - (6 if w else 0)), (POD_Y - w, POD_KNEE - w * 0.3),
+            (POD_Y - 8 - w, POD_TOP - w), (46 - (6 if w else 0), POD_TOP - w)]
+    s = yz_prism(prof, POD_X0 - 1, POD_X1 + 1, sy)
+    return s.common(plan_prism(POD_X0 + w, POD_X1 - w, 30, POD_Y - w, POD_CH, POD_LOW - 8, POD_TOP + 2, sy))
+
+GROOVE = 1.0
+
+def vertical_grille(n=9, w=3.0, h=15.0, pitch=5.5):
+    """Femur-style slots turned vertical, cut through the wall."""
+    total = (n - 1) * pitch + w
+    return [lbox(-total / 2 + i * pitch, -total / 2 + i * pitch + w, -h / 2, h / 2, -WALL - 2, 1.0) for i in range(n)]
+
+def roof_grille(length, width, w=2.6, pitch=4.4):
+    n = int((width - w) // pitch) + 1
+    total = (n - 1) * pitch + w
+    return [lbox(-length / 2, length / 2, -total / 2 + i * pitch, -total / 2 + i * pitch + w, -WALL - 2, 1.0) for i in range(n)]
+
+def face_frame(c, n, u):
+    n = V(n); n.normalize(); u = V(u); u.normalize()
+    return (c, u, n.cross(u), n)
+
+def _frustum(l0, w0, l1, w1, z0, z1):
+    """Rectangular frustum centred on the origin: l0 x w0 at z0 -> l1 x w1 at z1."""
+    def r(l, w, z):
+        return Part.makePolygon([V(-l / 2, -w / 2, z), V(l / 2, -w / 2, z), V(l / 2, w / 2, z), V(-l / 2, w / 2, z), V(-l / 2, -w / 2, z)])
+    return Part.makeLoft([r(l0, w0, z0), r(l1, w1, z1)], True)
+
+def _place(s, x, y, ang):
+    s.rotate(V(0, 0, 0), V(0, 0, 1), ang); s.translate(V(x, y, 0))
+    return s
+
+def magnet_boss(x, y, ang, outer):
+    """Shell side: column from the cover wall/roof down to the joint, with a chamfered nub holding a magnet."""
+    zf = MAG_Z + 0.5
+    col = _place(box(-TOWER_L / 2, TOWER_L / 2, -TOWER_W / 2, TOWER_W / 2, zf, TOP + 90), x, y, ang).common(outer)
+    nub = _place(_frustum(NUB_L - 0.6, NUB_W - 0.6, NUB_L, NUB_W, zf - NUB_H, zf - NUB_H + 0.3), x, y, ang).fuse(
+          _place(box(-NUB_L / 2, NUB_L / 2, -NUB_W / 2, NUB_W / 2, zf - NUB_H + 0.3, zf + 0.01), x, y, ang))
+    pocket = _place(box(-(MAG_L + MAG_FIT) / 2, (MAG_L + MAG_FIT) / 2, -(MAG_W + MAG_FIT) / 2, (MAG_W + MAG_FIT) / 2,
+                        zf - NUB_H - 0.01, zf - NUB_H + MAG_T + 0.2), x, y, ang)
+    return col.fuse(nub).cut(pocket)
+
+def magnet_tower(x, y, ang):
+    """Deck side: tower with a lead-in recess for the nub and a magnet pocket in the recess floor."""
+    t = _place(box(-TOWER_L / 2, TOWER_L / 2, -TOWER_W / 2, TOWER_W / 2, FLOOR - 0.01, MAG_Z), x, y, ang)
+    rl, rw = NUB_L + 2 * REC_CLR, NUB_W + 2 * REC_CLR
+    rec = _place(box(-rl / 2, rl / 2, -rw / 2, rw / 2, MAG_Z - REC_D, MAG_Z - 0.4), x, y, ang).fuse(
+          _place(_frustum(rl, rw, rl + 0.9, rw + 0.9, MAG_Z - 0.4, MAG_Z + 0.05), x, y, ang))
+    pocket = _place(box(-(MAG_L + MAG_FIT) / 2, (MAG_L + MAG_FIT) / 2, -(MAG_W + MAG_FIT) / 2, (MAG_W + MAG_FIT) / 2,
+                        MAG_Z - REC_D - MAG_T - 0.2, MAG_Z - REC_D + 0.01), x, y, ang)
+    return t.cut(rec).cut(pocket)
+
+def build_cover():
+    hull = hull_loft(HULL)
+    outer = hull.fuse([pod(1), pod(-1)]).removeSplitter()
+    cav = hull_cavity().fuse([pod(1, WALL), pod(-1, WALL)])
+    cuts, adds = [], []
+    # --- details in the Femur_v2 language ---
+    for sy in (1, -1):
+        wall_fr = face_frame(V(-16, sy * POD_Y, (POD_LOW + POD_KNEE) / 2), (0, sy, 0), (1, 0, 0))
+        for xc in (-81.6, -17.6, 46.4):                                                  # INTAKE: vertical grille per LegBoard
+            cuts += [to_face(s, wall_fr, du=xc + 16, dv=-sy * 0.5) for s in vertical_grille()]
+        cuts += [to_face(s, wall_fr, dv=-sy * 8.6) for s in [lbox(-90, 90, -1, 1, -GROOVE, 1.0)]]   # single stripe above the grilles
+        top_fr = face_frame(V(-16, sy * 82, POD_TOP), (0, 0, 1), (1, 0, 0))
+        for xc in (-81.6, -17.6, 46.4):                                                  # through-vents over each LegBoard
+            cuts += [to_face(s, top_fr, du=xc + 16) for s in vent_group(depth=WALL + 2)]
+        kn_fr = face_frame(V(-16, sy * (POD_Y - 4), (POD_KNEE + POD_TOP) / 2), (0, sy * 0.9, 0.44), (1, 0, 0))
+        adds.append(to_face(badge(14.0), kn_fr, du=78))                                   # forward chevron on the pod shoulder
+    # rear face: through-vents + stripes; top: hatches; upper hull sides: stripes
+    for f, fr in faces_where(hull, lambda f, fr: fr[3].x < -0.85 and abs(fr[3].y) < 0.3 and TOP < fr[0].z < TOP + 26, along=V(0, 1, 0)):
+        for dv in (-22, 22):
+            cuts += [to_face(s, fr, du=dv, dv=3) for s in vent_group(depth=WALL + 2)]
+    for f, fr in faces_where(hull, lambda f, fr: fr[3].z > 0.99 and fr[0].z > TOP + 70):
+        for dv in (15.5, -15.5):
+            cuts += [to_face(s, fr, du=-20, dv=dv) for s in hatch(66, 24)]
+            cuts += [to_face(s, fr, du=-20, dv=dv) for s in roof_grille(48, 14)]          # EXHAUST: through slots
+    for sy in (1, -1):
+        for f, fr in faces_where(hull, lambda f, fr, sy=sy: TOP + 26 < fr[0].z < TOP + 60 and fr[3].y * sy > 0.6 and abs(fr[3].x) < 0.3):
+            for du in (-62, -20, 22, 62):                                                 # EXHAUST: louvers above the pods
+                cuts += [to_face(s, fr, du=du, dv=12.5) for s in vent_group(n_slots=2, length=32, h=3, pitch=5, depth=WALL + 2)]
+    sh = outer.cut(cav)
+    for c_ in cuts:
+        sh = sh.cut(c_)
+    for a in adds:
+        sh = sh.fuse(a)
+    # low dorsal fin
+    zt = TOP + 74
+    fin = loft([Part.makePolygon([V(-78, y, zt - 4), V(18, y, zt - 4), V(-14, y, zt + 7), V(-78, y, zt + 7), V(-78, y, zt - 4)]) for y in (-3, 3)])
+    for y0 in (2.4, -3.4):
+        for i in range(2):
+            fin = fin.cut(box(-70, -34, y0, y0 + 1.0, zt - 1 + i * 3.5, zt + 0.5 + i * 3.5))
+    sh = sh.fuse(fin)
+    # 40 mm exhaust fan in the roof above the Jetson: slotted grille clipped to the fan bore + 4 x M3 (32 mm pattern)
+    fz = TOP + 74
+    grille = Part.makeCylinder(FAN_BORE, 10, V(FAN_X, FAN_Y, fz - 6))
+    for i in range(-4, 5):
+        sh = sh.cut(box(FAN_X - 20, FAN_X + 20, FAN_Y + i * 4.2 - 1.3, FAN_Y + i * 4.2 + 1.3, fz - 6, fz + 4).common(grille))
+    for dx_ in (-16, 16):
+        for dy_ in (-16, 16):
+            sh = sh.cut(Part.makeCylinder(1.7, 10, V(FAN_X + dx_, FAN_Y + dy_, fz - 6)))
+    sh = sh.cut(octagon_prism(46, 1.0).translate(V(FAN_X, FAN_Y, fz - 1.0)))      # shallow octagon recess = fan "badge"
+    # nothing of the cover may sit under the deck footprint (lift-off): clear hull walls below the deck in the pod span
+    for sy in (1, -1):
+        sh = sh.cut(box(POD_X0 - 1, POD_X1 + 1, min(sy * 71, sy * 112), max(sy * 71, sy * 112), TOP - 1, DECK_Z0))
+    for x, y in LEG_AXES:
+        sh = sh.cut(Part.makeCylinder(NOTCH_R, NOTCH_TOP - TOP + 1, V(x, y, TOP - 1)))
+    # cable culverts: rear legs -> openings in the pod rear end walls (with an octagon bezel);
+    # front legs -> come up through the front leg notch, relief cut so an 8 mm bundle passes the wall
+    for sy in (1, -1):
+        sh = sh.cut(box(POD_X0 - 3, POD_X0 + 3, min(sy * 70, sy * 88), max(sy * 70, sy * 88), POD_LOW - 1, POD_LOW + 12))
+        bez = octagon_prism(26, 1.2)
+        bez.rotate(V(0, 0, 0), V(0, 1, 0), -90); bez.translate(V(POD_X0, sy * 79, POD_LOW + 5.5))
+        bez = bez.cut(box(POD_X0 - 3, POD_X0 + 3, min(sy * 70, sy * 88), max(sy * 70, sy * 88), POD_LOW - 1, POD_LOW + 12))
+        sh = sh.fuse(bez.cut(box(POD_X0 - 5, POD_X0 + 5, -200, 200, TOP - 20, POD_LOW)))           # nothing below the pod edge
+        sh = sh.cut(box(108, 122, min(sy * 64, sy * 80), max(sy * 64, sy * 80), NOTCH_TOP - 1, DECK_Z0 + 6))
+    # magnet bosses (rear: out of the rear wall, front: pillars from the hull roof)
+    for mx, my, ang in MAGNETS:
+        sh = sh.fuse(magnet_boss(mx, my, ang, outer))
+
+    # ---- head: longer and lower, open underneath (deck is its floor) ----
+    hx0, hx1 = 92, 156
+    HB = FLOOR + 0.6
+    def hpoly(x, w, z0, z1, w2=None):
+        w2 = w if w2 is None else w2
+        return Part.makePolygon([V(x, -w, z0), V(x, w, z0), V(x, w2, z1), V(x, -w2, z1), V(x, -w, z0)])
+    ztop0, ztopf = TOP + 66, TOP + 54
+    head_o = loft([hpoly(hx0, 44, HB, ztop0), Part.makePolygon([V(hx1, -42, HB + 2), V(hx1, 42, HB + 2), V(hx1 - 12, 38, ztopf), V(hx1 - 12, -38, ztopf), V(hx1, -42, HB + 2)])])
+    head_i = loft([hpoly(hx0 - 1, 41.6, HB - 5, ztop0 - WALL), Part.makePolygon([V(hx1 - WALL - 1, -39.6, HB - 5), V(hx1 - WALL - 1, 39.6, HB - 5), V(hx1 - 14.5, 35.6, ztopf - WALL), V(hx1 - 14.5, -35.6, ztopf - WALL), V(hx1 - WALL - 1, -39.6, HB - 5)])])
+    socket = loft([hpoly(hx0, 44, TOP - 1, ztop0), hpoly(hx1 + 5, 44, TOP - 1, ztop0)])
+    shell = sh.cut(head_o).cut(socket)
+    shell = sorted(shell.Solids, key=lambda s: s.Volume, reverse=True)[0]
+    hcuts, hadds = [], []
+    for sy in (1, -1):
+        for f, fr in faces_where(head_o, lambda f, fr, sy=sy: fr[3].y * sy > 0.8):
+            hcuts += [to_face(s, fr, du=-10, dv=-6) for s in pin_stripes(34, gap=10)]
+            hadds.append(to_face(badge(12.0), fr, du=-4, dv=3))
+    for f, fr in faces_where(head_o, lambda f, fr: fr[3].z > 0.7):
+        hcuts += [to_face(s, fr, du=-8) for s in vent_group(length=40, depth=WALL + 2)]
+    head = head_o.cut(head_i)
+    for c_ in hcuts:
+        head = head.cut(c_)
+    for a in hadds:
+        head = head.fuse(a)
+    head = head.fuse(box(hx0 - 8, hx0 + 0.5, -(44 - WALL - 0.3), 44 - WALL - 0.3, ztop0 - 5, ztop0 - WALL + 0.01))   # top tongue
+    for s in (1, -1):
+        head = head.fuse(box(hx0 - 16, hx0 - 6, s * 30 - 5, s * 30 + 5, ztop0 - 5, ztop0 - 2.4).cut(Part.makeCylinder(1.7, 6, V(hx0 - 11, s * 30, ztop0 - 6))))
+        shell = shell.fuse(box(hx0 - 16, hx0 - 6, s * 30 - 5, s * 30 + 5, ztop0 - 2.4, TOP + 90).common(outer).cut(
+                Part.makeCylinder(2.0, 7, V(hx0 - 11, s * 30, ztop0 - 2.5))))
+    zfb, zft = HB + 2, ztopf
+    def fx(z):
+        return hx1 - 12.0 * (z - zfb) / (zft - zfb)
+    def band(z0, z1, depth, y0, y1):
+        q = [V(fx(z0) - depth, y0, z0), V(fx(z1) - depth, y0, z1), V(fx(z1) + 14, y0, z1), V(fx(z0) + 14, y0, z0)]
+        return Part.Face(Part.makePolygon(q + [q[0]])).extrude(V(0, y1 - y0, 0))
+    zc = TOP + 37
+    head = head.cut(band(zc - 11, zc + 11, 1.0, -38, 38))
+    ports, lenses = cameras(fx(zc) - 1.0, zc)
+    for p in ports:
+        head = head.cut(p)
+    for dz in (14, 18):
+        head = head.cut(band(zc + dz, zc + dz + 2, 1.0, -28, 28))
+    strip = band(zc - 10.5, zc - 8.5, 1.0, -36, 36).cut(band(zc - 11, zc - 8, 0.4, -40, 40))
+    return shell.removeSplitter(), head.removeSplitter(), strip, lenses, outer
+
+# ---------------- deck ----------------
+CULVERT_W, CULVERT_L = 9.0, 20.0
+
+def culvert_cutters():
+    cs = []
+    for b in BOARDS:
+        if b["name"] not in ("ML", "MR"):
+            continue
+        f = board_map(b)
+        hx = f(28.1, 52.1)[0]                     # between the femur and tibia headers
+        x0, x1, y0, y1 = b["tray"]
+        if y0 > 0:
+            cs.append(box(hx - CULVERT_L / 2, hx + CULVERT_L / 2, y1 + 0.5, POD_Y, DECK_Z0 - 1, DECK_Z0 + 5))
+        else:
+            cs.append(box(hx - CULVERT_L / 2, hx + CULVERT_L / 2, -POD_Y, y0 - 0.5, DECK_Z0 - 1, DECK_Z0 + 5))
+    return cs[0].fuse(cs[1:])
+
+def power_slot(b):
+    f = board_map(b)
+    bx = f(0, 0)[0]                               # B-edge x
+    out_dir = 1 if b["rot"] == "p90" else -1      # B edge faces +X for p90, -X for m90
+    ys = [f(POWER_LX[0] - 1, 0)[1], f(POWER_LX[1] + 1, 0)[1]]
+    x_a, x_b = bx - out_dir * 2.0, bx + out_dir * 3.8
+    return box(min(x_a, x_b), max(x_a, x_b), min(ys), max(ys), DECK_Z0 - 1, FLOOR + 10)
+
+def tie_bar(x, y, ang):
+    """Two posts + a bridge for a cable tie (5 mm wide strap)."""
+    t = box(-7, -3, -2, 2, FLOOR, FLOOR + 8).fuse([box(3, 7, -2, 2, FLOOR, FLOOR + 8), box(-7, 7, -2, 2, FLOOR + 5.5, FLOOR + 8)])
+    t.rotate(V(0, 0, 0), V(0, 0, 1), ang); t.translate(V(x, y, 0))
+    return t
+
+# tie bars: middle-leg culverts (beside the notch), rear culverts (pod rear end), front (hull front corners)
+def tie_slots(x, y, ang):
+    """Two 2.4 x 5.5 mm slots, 9 mm apart: a zip tie goes down one, up the other, round the bundle."""
+    t = box(-5.7, -3.3, -2.75, 2.75, DECK_Z0 - 1, FLOOR + 1).fuse(box(3.3, 5.7, -2.75, 2.75, DECK_Z0 - 1, FLOOR + 1))
+    t.rotate(V(0, 0, 0), V(0, 0, 1), ang); t.translate(V(x, y, 0))
+    return t
+
+TIE_SLOTS = [(-115.6, 79.0, 90), (-115.6, -79.0, 90), (102.0, 62.0, 90), (102.0, -62.0, 90)]
+
+def build_deck():
+    deck = hull_loft([(115.0, 71.5, 13, DECK_Z0, 0), (115.0, 71.5, 13, DECK_Z0 + DECK_T, 0)])
+    for sy in (1, -1):
+        deck = deck.fuse(plan_prism(POD_X0 + 3, POD_X1 - 4, 40, POD_Y - WALL - 1.6, POD_CH, DECK_Z0, DECK_Z0 + DECK_T, sy))
+    # windows: Jetson airflow/cables, under the MainBoard
+    deck = deck.cut(box(31, 105, -22, 24, DECK_Z0 - 1, DECK_Z0 + 5))
+    deck = deck.cut(box(-72, -28, -26, 16, DECK_Z0 - 1, DECK_Z0 + 5))          # MainBoard end-jack cables drop through here
+    # culverts for the middle legs: notch in the pod-floor edge right beside the femur/tibia headers
+    deck = deck.cut(culvert_cutters())
+    # power-wire drop slots at every B edge (wires leave the terminal sideways, then drop to the power board)
+    for b in BOARDS:
+        deck = deck.cut(power_slot(b))
+    # zip-tie slot pairs at the culverts (flat - nothing sticks up into the cable path)
+    for (x, y, ang) in TIE_SLOTS:
+        deck = deck.cut(tie_slots(x, y, ang))
+    # mounting points on the top-plate inner holes: M3 heat-set insert pressed in from the top (flush), screw comes up
+    # from under the top plate through the spacer; 0.8 mm locating recess for the separate spacer underneath
+    # (nothing sticks up -> boards can sit over these points; the deck stays flat underneath -> prints without supports)
+    for x, y in DECK_FEET:
+        deck = deck.cut(Part.makeCylinder(2.0, 30, V(x, y, TOP - 1)))
+        deck = deck.cut(Part.makeCylinder(SPACER_OD / 2 + 0.25, SPACER_KEY + 0.01, V(x, y, DECK_Z0 - 0.01)))
+    # Jetson standoffs (M2.5 inserts)
+    for x, y in JETSON_HOLES:
+        deck = deck.fuse(Part.makeCylinder(3.5, 4.0, V(x, y, FLOOR))).cut(Part.makeCylinder(1.6, 6, V(x, y, FLOOR - 1)))
+    # MainBoard: 15 mm standoffs under 4 of its edge holes (the RJ25 jacks hang below the board between them)
+    for x, y in MAIN_HOLES:
+        deck = deck.fuse(Part.makeCylinder(3.5, PCB_Z - FLOOR + 0.01, V(x, y, FLOOR - 0.01))).cut(
+            Part.makeCylinder(2.0, 6.0, V(x, y, PCB_Z - 6.0)))
+    # LegBoards: 4 mm standoffs under their 2 corner + 2 middle holes, M3 inserts (insert depth uses the deck too)
+    for b in BOARDS:
+        f = board_map(b)
+        for lx, ly in LB_HOLES:
+            x, y = f(lx, ly)
+            deck = deck.fuse(Part.makeCylinder(3.4, BOARD_STANDOFF + 0.01, V(x, y, FLOOR - 0.01))).cut(
+                Part.makeCylinder(2.0, 6.0, V(x, y, FLOOR + BOARD_STANDOFF - 6.0)))
+    # quick release: magnet towers
+    for mx, my, ang in MAGNETS:
+        deck = deck.fuse(magnet_tower(mx, my, ang))
+    return deck.removeSplitter()
+
+SPACER_OD, SPACER_KEY = 9.0, 0.8
+
+def spacer(x=0.0, y=0.0):
+    """Deck spacer (print 10): tube clamped by the M3 screw, with a key that sits in the deck's recess."""
+    h = DECK_Z0 - TOP
+    s = Part.makeCylinder(SPACER_OD / 2, h + SPACER_KEY, V(x, y, TOP))
+    s = s.cut(Part.makeCylinder(1.7, h + 2, V(x, y, TOP - 1)))
+    return s
+
+def legboard_parts(b, with_envelopes=False):
+    x0, x1, y0, y1 = b["tray"]
+    n = b["name"]
+    p = [("LegBoard_PCB_" + n, board_box(b, 0, BOARD_W, 0, BOARD_L, PCB_TOP - 1.6, PCB_TOP), "pcb"),
+         ("LegBoard_RJ_" + n, board_box(b, -1, 15.6, 0, 13.9, PCB_TOP, PCB_TOP + 11.5), "dark"),
+         ("LegBoard_XIAO_" + n, board_box(b, 1, 22, 34, 55, PCB_TOP, PCB_TOP + 9), "dark"),
+         ("LegBoard_cap_" + n, board_box(b, 18.6, 26.6, 7.4, 15.4, PCB_TOP, PCB_TOP + 12), "dark"),
+         ("LegBoard_power_" + n, board_box(b, POWER_LX[0], POWER_LX[1], 0, 7.6, PCB_TOP, PCB_TOP + 10), "power")]
+    for key, (lx, ly) in (("coxa", (17.8, 1.3)), ("femur", (32.8, 52.1)), ("tibia", (23.4, 52.1))):
+        p.append(("Servo_plug_%s_%s" % (key, n), board_box(b, lx - 3.9, lx + 3.9, ly - 1.3, ly + 1.3, PCB_TOP + 2.5, PCB_TOP + 22.5), "plug"))
+    if with_envelopes:   # keep-out volumes used by the checks
+        for key, (lx, ly) in (("coxa", (17.8, 1.3)), ("femur", (32.8, 52.1)), ("tibia", (23.4, 52.1))):
+            p.append(("ENV_plug_%s_%s" % (key, n), board_box(b, lx - 3.9, lx + 3.9, ly - 1.3, ly + 1.3, PCB_TOP, PCB_TOP + PLUG_H), "env"))
+        p.append(("ENV_powerwires_" + n, board_box(b, POWER_LX[0] + 1, POWER_LX[1] - 1, -5.0, 0.0, PCB_TOP + 2, PCB_TOP + 9), "env"))
+        p.append(("ENV_rjplug_" + n, board_box(b, -19, -1, 0.5, 13.4, PCB_TOP, PCB_TOP + 12), "env"))
+    return p
+
+def hardware():
+    hw = []
+    x0, x1, y0, y1 = JETSON
+    z = FLOOR + 4.0
+    hw += [("Jetson_carrier", box(x0, x1, y0, y1, z, z + 1.6), "pcb"),
+           ("Jetson_heatsink", box(x0 + 22, x1 - 8, y0 + 12, y1 - 12, z + 1.6, z + 27), "metal"),
+           ("Jetson_fan", box(x0 + 40, x0 + 80, y0 + 20, y0 + 60, z + 27, z + 38), "dark"),
+           ("Jetson_IO", box(x0 + 4, x0 + 74, y0, y0 + 14, z + 1.6, z + 17), "metal")]
+    fz = TOP + 74 - WALL
+    hw.append(("Exhaust_fan_40mm", box(FAN_X - 20, FAN_X + 20, FAN_Y - 20, FAN_Y + 20, fz - 10, fz).cut(Part.makeCylinder(18.5, 12, V(FAN_X, FAN_Y, fz - 11))).fuse(Part.makeCylinder(12, 10, V(FAN_X, FAN_Y, fz - 10))), "dark"))
+    x0, x1, y0, y1 = MAINB
+    hw.append(("Main_PCB", box(x0, x1, y0, y1, PCB_Z, PCB_Z + 1.6), "pcb"))
+    for i, (a0, a1, b0, b1, _) in enumerate(MAIN_JACKS):
+        hw.append(("Main_RJ25_%d" % i, box(a0, a1, max(b0, y0 - 3), b1, PCB_Z - 13.5, PCB_Z), "dark"))
+    hw.append(("Main_J7", box(*MAIN_J7, PCB_Z - 10, PCB_Z), "power"))
+    hw.append(("Main_ESP32", box(*MAIN_ESP32, PCB_Z + 1.6, PCB_Z + 33), "dark"))
+    for x, y in DECK_FEET:
+        hw.append(("Deck_spacer", spacer(x, y), "spacer"))
+    for b in BOARDS:
+        hw += legboard_parts(b)
+    return hw
+
+COL = {"shell": (0.92, 0.92, 0.90), "shell_dark": (0.20, 0.21, 0.23), "head": (0.92, 0.92, 0.90), "head_dark": (0.20, 0.21, 0.23),
+       "accent": (0.95, 0.45, 0.08), "glass": (0.06, 0.08, 0.10), "deck": (0.30, 0.55, 0.85), "spacer": (0.85, 0.30, 0.30), "tray": (0.95, 0.70, 0.20),
+       "pcb": (0.10, 0.45, 0.20), "dark": (0.10, 0.10, 0.12), "metal": (0.65, 0.66, 0.70),
+       "plug": (0.15, 0.15, 0.15), "power": (0.15, 0.55, 0.25), "env": (1.0, 0.0, 0.0)}
+COLOR_CHANGE_Z = POD_TOP + 0.5            # filament swap height (white above, dark below) - same absolute Z for shell and head
+
+def build_all():
+    shell, head, strip, lenses, outer = build_cover()
+    parts = [("Shell", shell, "shell"), ("Head", head, "head"), ("VisorStrip", strip, "accent")] + lenses
+    parts.append(("ElectronicsDeck", build_deck(), "deck"))
+    return parts, hardware()
+
+def build(doc, with_hw=True, two_tone=True):
+    parts, hw = build_all()
+    out = {}
+    def add(n, s, k, g):
+        o = doc.addObject("Part::Feature", n); o.Shape = s; g.addObject(o)
+        o.addProperty("App::PropertyString", "Kind"); o.Kind = k
+        if App.GuiUp:
+            o.ViewObject.ShapeColor = COL[k]
+        out.setdefault(k, []).append(o)
+    g = doc.addObject("App::DocumentObjectGroup", "Cover_v4")
+    for n, s, k in parts:
+        if two_tone and k in ("shell", "head"):
+            cutter = box(-300, 300, -300, 300, 0, COLOR_CHANGE_Z)
+            add(n + "_upper", s.cut(cutter), k, g)            # render-only split: print as one part with a filament change
+            add(n + "_lower", s.common(cutter), k + "_dark", g)
+        else:
+            add(n, s, k, g)
+    if with_hw:
+        g2 = doc.addObject("App::DocumentObjectGroup", "Electronics_placeholders")
+        for n, s, k in hw:
+            add(n, s, k, g2)
+    return out
+
+if App.GuiUp and not globals().get("NO_AUTORUN"):
+    doc = App.ActiveDocument or App.newDocument("HexapodCover_v4")
+    build(doc); doc.recompute()

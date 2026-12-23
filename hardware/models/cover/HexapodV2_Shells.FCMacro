@@ -1,0 +1,213 @@
+# HexapodV2_Shells.FCMacro - three top-cover concepts for hexapod_v2
+# Body frame: X forward, Y left, Z up. Top plate surface at Z = 40. Max height Z = 170 (130 mm above body).
+import math
+import FreeCAD as App, Part
+from FreeCAD import Vector as V
+
+TOP = 40.0
+ZMAX = TOP + 130.0
+WALL = 2.4
+LEG_AXES = [(108.7, 63.7), (0, 67.0), (-108.7, 63.7), (108.7, -63.7), (0, -67.0), (-108.7, -63.7)]
+NOTCH_R, NOTCH_TOP = 29.0, TOP + 16.0          # coxa hinge pin plate + sweep clearance
+BOLTS = [(sx * 119.5, sy * 25) for sx in (1, -1) for sy in (1, -1)] + \
+        [(sx * 49, sy * 74.5) for sx in (1, -1) for sy in (1, -1)]
+CAM_BASELINE = 70.0                             # stereo baseline (lens centres)
+CAM_LENS_D, CAM_PCB = 10.0, 26.0                # lens hole, module pocket (RPi-cam style 25x24)
+
+# ---------------- helpers ----------------
+def octa(a, b, c, z, dx=0.0):
+    """Chamfered rectangle (half-length a, half-width b, chamfer c) at height z."""
+    p = [(a, b - c), (a - c, b), (-a + c, b), (-a, b - c), (-a, -b + c), (-a + c, -b), (a - c, -b), (a, -b + c)]
+    pts = [V(x + dx, y, z) for x, y in p]
+    return Part.makePolygon(pts + [pts[0]])
+
+def supell(a, b, z, dx=0.0, n=4.0, k=48):
+    """Superellipse section as a closed periodic BSpline."""
+    pts = []
+    for i in range(k):
+        t = 2 * math.pi * i / k
+        c, s = math.cos(t), math.sin(t)
+        x = a * math.copysign(abs(c) ** (2 / n), c)
+        y = b * math.copysign(abs(s) ** (2 / n), s)
+        pts.append(V(x + dx, y, z))
+    bs = Part.BSplineCurve()
+    bs.interpolate(pts, PeriodicFlag=True)
+    return Part.Wire(bs.toShape())
+
+def loft(wires, ruled=True):
+    s = Part.makeLoft(wires, True, ruled)
+    if s.Volume < 0:
+        s.reverse()
+    return s
+
+def box(x0, x1, y0, y1, z0, z1):
+    return Part.makeBox(x1 - x0, y1 - y0, z1 - z0, V(x0, y0, z0))
+
+def cyl_x(r, h, x, y, z):
+    return Part.makeCylinder(r, h, V(x, y, z), V(1, 0, 0))
+
+def base_flange():
+    ring = loft([octa(123.5, 78.5, 16, TOP), octa(123.5, 78.5, 16, TOP + 3)])
+    inner = loft([octa(114, 69, 12, TOP - 1), octa(114, 69, 12, TOP + 4)])
+    f = ring.cut(inner)
+    for x, y in BOLTS:
+        f = f.cut(Part.makeCylinder(1.7, 6, V(x, y, TOP - 1)))
+    return f
+
+def leg_notches():
+    return [Part.makeCylinder(NOTCH_R, NOTCH_TOP - TOP + 2, V(x, y, TOP - 1)) for x, y in LEG_AXES]
+
+def finish(shell):
+    shell = shell.fuse(base_flange())
+    for n in leg_notches():
+        shell = shell.cut(n)
+    return shell.removeSplitter()
+
+def cameras(x_face, z, tilt_deg=0.0):
+    """Lens bezels for the renders + the port cutters for the head."""
+    ports, lenses = [], []
+    for sy in (1, -1):
+        y = sy * CAM_BASELINE / 2
+        ports.append(cyl_x(CAM_LENS_D / 2, 30, x_face - 20, y, z))
+        ports.append(box(x_face - 20, x_face - WALL - 0.6, y - CAM_PCB / 2, y + CAM_PCB / 2, z - CAM_PCB / 2, z + CAM_PCB / 2))
+        bez = cyl_x(9.0, 2.0, x_face - 0.5, y, z).cut(cyl_x(CAM_LENS_D / 2, 4, x_face - 1, y, z))
+        lens = cyl_x(CAM_LENS_D / 2 - 0.4, 3.0, x_face - 3.5, y, z)
+        lenses += [("Bezel", bez, "accent"), ("Lens", lens, "glass")]
+    return ports, lenses
+
+# ---------------- concept A: Carapace (faceted beetle shell) ----------------
+def concept_carapace():
+    parts = []
+    outer = loft([octa(122, 77, 16, TOP), octa(118, 73, 22, TOP + 30, -4),
+                  octa(96, 58, 26, TOP + 62, -12), octa(52, 30, 16, TOP + 84, -18)])
+    inner = loft([octa(122 - WALL, 77 - WALL, 15, TOP - 2), octa(118 - WALL, 73 - WALL, 21, TOP + 30, -4),
+                  octa(96 - WALL, 58 - WALL, 25, TOP + 62 - WALL, -12), octa(52 - WALL, 30 - WALL, 15, TOP + 84 - WALL, -18)])
+    sh = outer.cut(inner)
+    # dorsal ridge fin + rear vents
+    fin = loft([Part.makePolygon([V(-70, -3, TOP + 80), V(30, -3, TOP + 80), V(-10, -3, TOP + 96), V(-70, -3, TOP + 96), V(-70, -3, TOP + 80)]),
+                Part.makePolygon([V(-70, 3, TOP + 80), V(30, 3, TOP + 80), V(-10, 3, TOP + 96), V(-70, 3, TOP + 96), V(-70, 3, TOP + 80)])])
+    sh = sh.fuse(fin)
+    for i in range(5):
+        sh = sh.cut(box(-130, -100, -40, 40, TOP + 12 + i * 8, TOP + 16 + i * 8))
+    # head: faceted wedge with visor, plugs into a socket in the shell front
+    hx0, hx1 = 92, 150
+    head = loft([Part.makePolygon([V(hx0, -44, TOP + 6), V(hx0, 44, TOP + 6), V(hx0, 44, TOP + 66), V(hx0, -44, TOP + 66), V(hx0, -44, TOP + 6)]),
+                 Part.makePolygon([V(hx1, -36, TOP + 16), V(hx1, 36, TOP + 16), V(hx1 - 10, 32, TOP + 56), V(hx1 - 10, -32, TOP + 56), V(hx1, -36, TOP + 16)])])
+    head_in = loft([Part.makePolygon([V(hx0 - 1, -41, TOP + 9), V(hx0 - 1, 41, TOP + 9), V(hx0 - 1, 41, TOP + 63), V(hx0 - 1, -41, TOP + 63), V(hx0 - 1, -41, TOP + 9)]),
+                    Part.makePolygon([V(hx1 - WALL - 1, -33, TOP + 19), V(hx1 - WALL - 1, 33, TOP + 19), V(hx1 - 12.5, 29, TOP + 53), V(hx1 - 12.5, -29, TOP + 53), V(hx1 - WALL - 1, -33, TOP + 19)])])
+    parts.append(("Shell", finish(sh.cut(head)), "shell"))
+    head = head.cut(head_in)
+    zc = TOP + 38
+    ports, lenses = cameras(hx1 - 2.5, zc)
+    for p in ports:
+        head = head.cut(p)
+    parts.append(("Head", head.removeSplitter(), "shell"))
+    parts.append(("VisorStrip", box(hx1 - 4.6, hx1 - 2.6, -34, 34, zc - 13, zc - 11), "accent"))
+    parts += lenses
+    return parts
+
+# ---------------- concept B: Mech (two-tier armoured) ----------------
+def concept_mech():
+    parts = []
+    deck = loft([octa(122, 77, 16, TOP), octa(120, 75, 18, TOP + 42)])
+    deck_in = loft([octa(122 - WALL, 77 - WALL, 15, TOP - 2), octa(120 - WALL, 75 - WALL, 17, TOP + 42 - WALL)])
+    sh = deck.cut(deck_in)
+    # turret, rear-biased, sloped glacis toward the front
+    tur = loft([Part.makePolygon([V(-112, -58, TOP + 40), V(70, -58, TOP + 40), V(70, 58, TOP + 40), V(-112, 58, TOP + 40), V(-112, -58, TOP + 40)]),
+                Part.makePolygon([V(-104, -48, TOP + 92), V(10, -48, TOP + 92), V(10, 48, TOP + 92), V(-104, 48, TOP + 92), V(-104, -48, TOP + 92)])])
+    tur_in = loft([Part.makePolygon([V(-109, -55, TOP + 30), V(66, -55, TOP + 30), V(66, 55, TOP + 30), V(-109, 55, TOP + 30), V(-109, -55, TOP + 30)]),
+                   Part.makePolygon([V(-101.5, -45.5, TOP + 89.6), V(7, -45.5, TOP + 89.6), V(7, 45.5, TOP + 89.6), V(-101.5, 45.5, TOP + 89.6), V(-101.5, -45.5, TOP + 89.6)])])
+    sh = sh.fuse(tur).cut(tur_in)
+    sh = sh.cut(box(-104 + WALL, 66, -55, 55, TOP + 30, TOP + 42.5))   # open deck into turret
+    # side armour skirts (raised panels) and rear grille
+    for sy in (1, -1):
+        sh = sh.fuse(box(-60, 60, sy * 77 - (2 if sy > 0 else 0), sy * 77 + (0 if sy > 0 else 2), TOP + 10, TOP + 34))
+    for i in range(7):
+        sh = sh.cut(box(-126, -110, -42 + i * 12, -36 + i * 12, TOP + 50, TOP + 84))
+    # carry handle + antenna stubs on the turret roof
+    for x in (-80, -30):
+        sh = sh.fuse(Part.makeCylinder(5, 18, V(x, 0, TOP + 91)))
+    sh = sh.fuse(Part.makeCylinder(5.5, 64, V(-86, 0, TOP + 106), V(1, 0, 0)))
+    for sy in (1, -1):
+        sh = sh.fuse(Part.makeCylinder(3, 22, V(-95, sy * 40, TOP + 91)))
+    # prow head: armoured brow with stereo eyes, bolts onto deck front
+    hx0, hx1 = 96, 146
+    def side(y, pts):
+        q = [V(x, y, z) for x, z in pts]
+        return Part.makePolygon(q + [q[0]])
+    po = [(hx0, TOP + 2), (hx1, TOP + 8), (hx1 - 18, TOP + 54), (hx0, TOP + 58)]
+    pi = [(hx0 - 1, TOP + 5), (hx1 - 3.5, TOP + 10.5), (hx1 - 20, TOP + 51), (hx0 - 1, TOP + 55)]
+    head = loft([side(-40, po), side(40, po)])
+    head_in = loft([side(-37.5, pi), side(37.5, pi)])
+    parts.append(("Shell", finish(sh.cut(head)), "shell"))
+    head = head.cut(head_in)
+    # brow ridge over the eyes
+    head = head.fuse(box(hx1 - 22, hx1 - 8, -40, 40, TOP + 46, TOP + 52))
+    zc = TOP + 30
+    xf = hx1 - 18 * (zc - TOP - 8) / 46 - 1.0   # point on the sloped face at camera height
+    ports, lenses = cameras(xf, zc)
+    for p in ports:
+        head = head.cut(p)
+    parts.append(("Head", head.removeSplitter(), "shell"))
+    parts.append(("BrowLight", box(hx1 - 12, hx1 - 8.5, -30, 30, TOP + 47.5, TOP + 50.5), "accent"))
+    parts += lenses
+    return parts
+
+# ---------------- concept C: Pod (smooth lofted shell) ----------------
+def concept_pod():
+    parts = []
+    secs = [(119, 76, TOP, 0, 5.0), (119, 76, TOP + 14, 0, 5.0), (115, 72, TOP + 40, -3, 4.2), (100, 62, TOP + 64, -10, 3.5), (70, 44, TOP + 82, -18, 3.0), (36, 22, TOP + 92, -24, 2.6)]
+    outer = loft([supell(a, b, z, dx, n) for a, b, z, dx, n in secs], ruled=False)
+    inner = loft([supell(a - WALL, b - WALL, z - (2 if i == 0 else 0) - (WALL if i == len(secs) - 1 else 0), dx, n)
+                  for i, (a, b, z, dx, n) in enumerate(secs)], ruled=False)
+    sh = outer.cut(inner)
+    # recessed rear light bar + spine handle
+    sh = sh.cut(box(-125, -112, -36, 36, TOP + 30, TOP + 36))
+    sh = sh.fuse(Part.makeTorus(26, 5, V(-40, 0, TOP + 86), V(0, 1, 0)).common(box(-80, 0, -10, 10, TOP + 86, TOP + 130)))
+    parts.append(("RearLight", box(-122.5, -119.5, -34, 34, TOP + 31, TOP + 35), "accent"))
+    # nose pod: smooth rounded head with a dark visor band
+    hs = [(0.0, 46, 30, TOP + 36, 3.0), (30.0, 44, 30, TOP + 38, 3.2), (52.0, 34, 22, TOP + 38, 2.6)]
+    def hsec(x, b, c, zc, n, inset=0.0):
+        pts = []
+        for i in range(40):
+            t = 2 * math.pi * i / 40
+            co, si = math.cos(t), math.sin(t)
+            y = (b - inset) * math.copysign(abs(co) ** (2 / n), co)
+            z = (c - inset) * math.copysign(abs(si) ** (2 / n), si)
+            pts.append(V(98 + x, y, zc + z))
+        bs = Part.BSplineCurve(); bs.interpolate(pts, PeriodicFlag=True)
+        return Part.Wire(bs.toShape())
+    head = loft([hsec(*s) for s in hs], ruled=False)
+    parts.insert(0, ("Shell", finish(sh.cut(head)), "shell"))
+    hin = loft([hsec(x - (1 if i == 0 else 0) - (WALL if i == 2 else 0), b, c, zc, n, WALL) for i, (x, b, c, zc, n) in enumerate(hs)], ruled=False)
+    head = head.cut(hin)
+    zc = TOP + 40
+    ports, lenses = cameras(98 + 52 - 0.5, zc)
+    for p in ports:
+        head = head.cut(p)
+    parts.append(("Head", head.removeSplitter(), "shell"))
+    band = loft([hsec(48.0, 37.5, 9, zc, 2.6), hsec(53.0, 33.5, 9, zc, 2.6)], ruled=False)
+    parts.append(("VisorBand", band, "glass"))
+    parts += lenses
+    return parts
+
+CONCEPTS = {"A_Carapace": concept_carapace, "B_Mech": concept_mech, "C_Pod": concept_pod}
+COL = {"shell": (0.92, 0.92, 0.90), "accent": (0.95, 0.45, 0.08), "glass": (0.06, 0.08, 0.10)}
+
+def build(doc, key, offset=V(0, 0, 0)):
+    g = doc.addObject("App::DocumentObjectGroup", "Shell_" + key)
+    objs = []
+    for n, s, kind in CONCEPTS[key]():
+        o = doc.addObject("Part::Feature", "%s_%s" % (key, n))
+        s = s.copy(); s.translate(offset); o.Shape = s; g.addObject(o)
+        if App.GuiUp:
+            o.ViewObject.ShapeColor = COL[kind]
+        objs.append(o)
+    return objs
+
+if __name__ == "__main__" and App.GuiUp and not globals().get("NO_AUTORUN"):
+    import FreeCADGui as Gui
+    doc = App.ActiveDocument or App.newDocument("HexapodShells")
+    which = "A_Carapace"   # change to B_Mech or C_Pod
+    build(doc, which)
+    doc.recompute(); Gui.SendMsgToActiveView("ViewFit")

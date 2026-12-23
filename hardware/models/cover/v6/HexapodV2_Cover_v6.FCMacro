@@ -1,0 +1,235 @@
+# HexapodV2_Cover_v6.FCMacro - split, support-free version of the v5 cover for hexapod_v2.
+# Loads ../HexapodV2_Cover_v5.FCMacro as a library (layout, boards, deck, magnets) and changes only:
+#   * shell split at z = SEAM into BODY (dark) + ROOF (light); both print upside down on a flat face
+#   * head widened at the nose, 52 mm camera baseline, level camera seats that no longer pierce the walls
+#   * deck: 1 mm bosses so the M3 x 3 inserts clear the spacer keys; feed slot for Jetson header power
+# Body frame: X forward, Y left, Z up. Top plate surface Z = 40.
+# GUI: run it to build the parts. Headless: FreeCADCmd HexapodV2_Cover_v6.FCMacro  (writes STLs + FCStd here)
+import math, os
+import FreeCAD as App, Part, MeshPart
+from FreeCAD import Vector as V
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_p = os.path.join(_HERE, "..", "HexapodV2_Cover_v5.FCMacro")
+v5 = {"NO_AUTORUN": True, "__name__": "cover_v5_lib", "__file__": os.path.abspath(_p)}
+exec(open(_p).read(), v5)
+g = v5.get
+box, loft, octa, to_face, lbox = g("box"), g("loft"), g("octa"), g("to_face"), g("lbox")
+vent_group, pin_stripes, badge, hatch = g("vent_group"), g("pin_stripes"), g("badge"), g("hatch")
+faces_where, octagon_prism, face_frame = g("faces_where"), g("octagon_prism"), g("face_frame")
+TOP, WALL, FLOOR, DECK_Z0 = g("TOP"), g("WALL"), g("FLOOR"), g("DECK_Z0")
+POD_X0, POD_X1, POD_Y = g("POD_X0"), g("POD_X1"), g("POD_Y")
+POD_LOW, POD_TOP, POD_KNEE = g("POD_LOW"), g("POD_TOP"), g("POD_KNEE")
+
+# ---------------- v6 parameters ----------------
+SEAM = POD_TOP                    # body / roof split = pod roof height (93), so the pod roofs lie on the bed
+# roof slopes are kept near 45 deg so the roof prints upside down without supports
+v5["HULL"] = HULL = [(122, 78.3, 16, TOP, 0), (121.5, 78.2, 16, TOP + 26, 0), (111, 62, 18, TOP + 60, -5), (98, 50, 14, TOP + 74, -7)]
+ZROOF = TOP + 74
+LIP_CLR, LIP_T, LIP_H = 0.3, 2.0, 3.0            # roof locating lip inside the body opening
+ROOF_SCREWS = [(x, sy * 56.5) for x in (-93.0, -5.0, 80.0) for sy in (1, -1)]
+TAB_T = 3.0                                      # body tabs (screw M3 x 8 from below into the roof)
+CAM_BASELINE, CAM_POCKET, CAM_LENS_D = 52.0, 26.0, 10.0
+CAM_SEAT_X = 142.6                               # vertical camera seat (level cameras on the leaning face)
+FOOT_BOSS_H, FOOT_BOSS_R = 1.0, 4.6
+JETSON_FEED = (45, 57, 43, 48)                   # 5 V feed to the 40-pin header
+HX0, HX1, HB = 92.0, 156.0, FLOOR + 0.6
+HTOP0, HTOPF = TOP + 66, TOP + 54
+
+def hull_at(z):
+    for (a0, b0, c0, z0, d0), (a1, b1, c1, z1, d1) in zip(HULL, HULL[1:]):
+        if z0 <= z <= z1:
+            t = (z - z0) / (z1 - z0)
+            return [p + (q - p) * t for p, q in ((a0, a1), (b0, b1), (c0, c1), (d0, d1))]
+
+def seam_prism(inset, z0, z1):
+    a, b, c, d = hull_at(SEAM)
+    return loft([octa(a - inset, b - inset, max(c - inset * 0.586, 3), z, d) for z in (z0, z1)])
+
+def biggest(s):
+    return sorted(s.Solids, key=lambda q: q.Volume, reverse=True)[0]
+
+def hpoly(x, w, z0, z1, w2=None):
+    w2 = w if w2 is None else w2
+    return Part.makePolygon([V(x, -w, z0), V(x, w, z0), V(x, w2, z1), V(x, -w2, z1), V(x, -w, z0)])
+
+def head_solids():
+    def front(x0, x1, w0, w1, z0, z1):
+        return Part.makePolygon([V(x0, -w0, z0), V(x0, w0, z0), V(x1, w1, z1), V(x1, -w1, z1), V(x0, -w0, z0)])
+    o = loft([hpoly(HX0, 44, HB, HTOP0), front(HX1, HX1 - 12, 44, 42, HB + 2, HTOPF)])
+    i = loft([hpoly(HX0 - 1, 41.6, HB - 5, HTOP0 - WALL), front(HX1 - WALL - 1, HX1 - 14.5, 41.6, 39.6, HB - 5, HTOPF - WALL)])
+    return o, i
+
+def build_shell():
+    hull = v5["hull_loft"](HULL)
+    pods = [v5["pod"](1), v5["pod"](-1)]
+    outer = hull.fuse(pods).removeSplitter()
+    # pod cavities stop short of the pod's inner edge (y = 46): in v5 they broke through the hull's rear corners
+    pod_cav = [v5["pod"](sy, WALL).common(box(-300, 300, min(sy * (46 + WALL), sy * 200), max(sy * (46 + WALL), sy * 200), 0, 300)) for sy in (1, -1)]
+    cav = v5["hull_cavity"]().fuse(pod_cav)
+    cuts, adds = [], []
+    for sy in (1, -1):
+        wall_fr = face_frame(V(-16, sy * POD_Y, (POD_LOW + POD_KNEE) / 2), (0, sy, 0), (1, 0, 0))
+        for xc in (-81.6, -17.6, 46.4):
+            cuts += [to_face(s, wall_fr, du=xc + 16, dv=-sy * 0.5) for s in v5["vertical_grille"]()]
+        cuts += [to_face(s, wall_fr, dv=-sy * 8.6) for s in [lbox(-90, 90, -1, 1, -1.0, 1.0)]]
+        top_fr = face_frame(V(-16, sy * 82, POD_TOP), (0, 0, 1), (1, 0, 0))
+        for xc in (-81.6, -17.6, 46.4):
+            cuts += [to_face(s, top_fr, du=xc + 16) for s in vent_group(depth=WALL + 2)]
+        kn_fr = face_frame(V(-16, sy * (POD_Y - 4), (POD_KNEE + POD_TOP) / 2), (0, sy * 0.9, 0.44), (1, 0, 0))
+        adds.append(to_face(badge(14.0), kn_fr, du=78))
+        for f, fr in faces_where(hull, lambda f, fr, sy=sy: TOP + 60 < fr[0].z < ZROOF and fr[3].y * sy > 0.5 and abs(fr[3].x) < 0.3):
+            for du in (-62, -20, 22, 62):                       # exhaust louvers, now in the roof slope
+                cuts += [to_face(s, fr, du=du) for s in vent_group(n_slots=2, length=30, h=3, pitch=5, depth=WALL + 3)]
+    for f, fr in faces_where(hull, lambda f, fr: fr[3].x < -0.85 and abs(fr[3].y) < 0.3 and TOP < fr[0].z < TOP + 26, along=V(0, 1, 0)):
+        for dv in (-22, 22):
+            cuts += [to_face(s, fr, du=dv, dv=3) for s in vent_group(depth=WALL + 2)]
+    for dv in (15.5, -15.5):
+        fr = face_frame(V(-26, dv, ZROOF), (0, 0, 1), (1, 0, 0))
+        cuts += [to_face(s, fr) for s in hatch(66, 24)] + [to_face(s, fr) for s in v5["roof_grille"](48, 14)]
+    fx_, fy_, bore = v5["FAN_X"], v5["FAN_Y"], v5["FAN_BORE"]
+    disc = Part.makeCylinder(bore, 10, V(fx_, fy_, ZROOF - 6))
+    cuts += [box(fx_ - 20, fx_ + 20, fy_ + i * 4.2 - 1.3, fy_ + i * 4.2 + 1.3, ZROOF - 6, ZROOF + 4).common(disc) for i in range(-4, 5)]
+    cuts += [Part.makeCylinder(1.7, 10, V(fx_ + dx, fy_ + dy, ZROOF - 6)) for dx in (-16, 16) for dy in (-16, 16)]
+    # a thin octagon groove instead of the v5 recess: that face is on the print bed
+    cuts.append(octagon_prism(52, 2.0).cut(octagon_prism(49, 2.0)).translate(V(fx_, fy_, ZROOF - 0.8)))
+    sh = outer.cut(cav)
+    for c in cuts:
+        sh = sh.cut(c)
+    for a in adds:
+        sh = sh.fuse(a)
+    # lift-off clearance, leg notches, cable culverts: as v5
+    for sy in (1, -1):
+        sh = sh.cut(box(POD_X0 - 1, POD_X1 + 1, min(sy * 71, sy * 112), max(sy * 71, sy * 112), TOP - 1, DECK_Z0))
+    for x, y in v5["LEG_AXES"]:
+        sh = sh.cut(Part.makeCylinder(v5["NOTCH_R"], v5["NOTCH_TOP"] - TOP + 1, V(x, y, TOP - 1)))
+    for sy in (1, -1):
+        hole = box(POD_X0 - 3, POD_X0 + 3, min(sy * 70, sy * 88), max(sy * 70, sy * 88), POD_LOW - 1, POD_LOW + 12)
+        bez = octagon_prism(26, 1.2)
+        bez.rotate(V(0, 0, 0), V(0, 1, 0), -90); bez.translate(V(POD_X0, sy * 79, POD_LOW + 5.5))
+        sh = sh.cut(hole).fuse(bez.cut(hole).cut(box(POD_X0 - 5, POD_X0 + 5, -200, 200, TOP - 20, POD_LOW)))
+        sh = sh.cut(box(108, 122, min(sy * 64, sy * 80), max(sy * 64, sy * 80), v5["NOTCH_TOP"] - 1, DECK_Z0 + 6))
+    head_o, _ = head_solids()
+    socket = loft([hpoly(HX0, 44, TOP - 1, HTOP0), hpoly(HX1 + 5, 44, TOP - 1, HTOP0)])
+    sh = sh.cut(head_o).cut(socket)
+    lower, upper = box(-300, 300, -300, 300, 0, SEAM), box(-300, 300, -300, 300, SEAM, 300)
+
+    # ---- body: magnet bosses stand on the bed (seam plane) when printed upside down ----
+    body = sh.common(lower)
+    for mx, my, ang in v5["MAGNETS"]:
+        body = body.fuse(v5["magnet_boss"](mx, my, ang, outer).common(lower))
+    for sy in (1, -1):       # web tying the front pillars to the hull wall
+        body = body.fuse(box(88, 112, min(sy * 44.5, sy * 66), max(sy * 44.5, sy * 66), SEAM - WALL, SEAM).common(outer))
+    for x, y in ROOF_SCREWS:
+        s = 1 if y > 0 else -1
+        body = body.fuse(box(x - 5, x + 5, min(y - s * 5, y + s * 8), max(y - s * 5, y + s * 8), SEAM - TAB_T, SEAM).common(outer))
+    for x, y in ROOF_SCREWS:
+        body = body.cut(Part.makeCylinder(1.7, 10, V(x, y, SEAM - 5)))
+
+    # ---- roof: lip + screw bosses (inserts pressed in from the seam side) ----
+    roof = sh.common(upper)
+    a, b, c, d = hull_at(SEAM)
+    ins = WALL + LIP_CLR + LIP_T
+    inner = loft([octa(a - i, b - i, c - i * 0.586, z, d) for i, z in ((ins, SEAM - LIP_H - 1), (ins, SEAM), (0.5, SEAM + 5))])   # ~41 deg run-out: no ledge
+    lip = seam_prism(WALL + LIP_CLR, SEAM - LIP_H, SEAM + 4.5).cut(inner).common(outer)
+    lip = lip.cut(box(HX0 - 14, 200, -200, 200, 0, 300))                       # front: head socket + pillar webs
+    for x, y in ROOF_SCREWS:                                                   # clear of the body tabs
+        lip = lip.cut(box(x - 5.4, x + 5.4, min(y * 0.8, y * 1.3), max(y * 0.8, y * 1.3), SEAM - LIP_H - 1, SEAM + 0.01))
+    for mx, my, ang in v5["MAGNETS"][:2]:                                      # clear of the rear magnet bosses
+        lip = lip.cut(box(mx - 8, mx + 8, my - 9, my + 9, SEAM - LIP_H - 1, SEAM + 0.01))
+    roof = roof.fuse(lip)
+    for x, y in ROOF_SCREWS:
+        roof = roof.fuse(Part.makeCylinder(4.5, 30, V(x, y, SEAM)).common(outer))
+    for x, y in ROOF_SCREWS:
+        roof = roof.cut(Part.makeCylinder(2.0, 5.5, V(x, y, SEAM - 0.01)))
+    for s in (1, -1):                                                          # head screw pads
+        pad = box(HX0 - 16, HX0 - 6, s * 30 - 5, s * 30 + 5, HTOP0 - 2.4, TOP + 90).common(outer)
+        roof = roof.fuse(pad.cut(Part.makeCylinder(2.0, 7, V(HX0 - 11, s * 30, HTOP0 - 2.5))))
+    return body, roof, outer
+
+def build_head():
+    o, inner = head_solids()
+    cuts, adds = [], []
+    for sy in (1, -1):
+        for f, fr in faces_where(o, lambda f, fr, sy=sy: fr[3].y * sy > 0.8):
+            cuts += [to_face(s, fr, du=-10, dv=-6) for s in pin_stripes(34, gap=10)]
+            adds.append(to_face(octagon_prism(12.0, 0.8, -0.6), fr, du=15, dv=3))   # root: the cheek is slightly twisted
+            adds.append(to_face(badge(12.0), fr, du=15, dv=3))       # ahead of the socket and the pin-stripes
+    for f, fr in faces_where(o, lambda f, fr: fr[3].z > 0.7):
+        cuts += [to_face(s, fr, du=-8) for s in vent_group(length=40, depth=WALL + 2)]
+    zc = TOP + 37
+    def fx(z):
+        return HX1 - 12.0 * (z - HB - 2) / (HTOPF - HB - 2)
+    def band(z0, z1, depth, y0, y1):
+        q = [V(fx(z0) - depth, y0, z0), V(fx(z1) - depth, y0, z1), V(fx(z1) + 14, y0, z1), V(fx(z0) + 14, y0, z0)]
+        return Part.Face(Part.makePolygon(q + [q[0]])).extrude(V(0, y1 - y0, 0))
+    h = o.cut(inner)
+    for sy in (1, -1):         # solid camera pads behind the visor; seats are cut vertical so the cameras look level
+        y = sy * CAM_BASELINE / 2
+        w = CAM_POCKET / 2
+        h = h.fuse(box(CAM_SEAT_X - 1, HX1, y - w - 1.5, y + w + 1.5, zc - w - 1.5, zc + w + 1.5).common(o))
+        h = h.cut(box(CAM_SEAT_X - 16, CAM_SEAT_X, y - w, y + w, zc - w, zc + w))
+    for c in cuts:
+        h = h.cut(c)
+    for a in adds:
+        h = h.fuse(a)
+    h = h.fuse(box(HX0 - 8, HX0 + 0.5, -(44 - WALL - 0.3), 44 - WALL - 0.3, HTOP0 - 5, HTOP0 - WALL + 0.01))
+    for s in (1, -1):
+        h = h.fuse(box(HX0 - 16, HX0 - 6, s * 30 - 5, s * 30 + 5, HTOP0 - 5, HTOP0 - 2.4))
+        h = h.cut(Part.makeCylinder(1.7, 6, V(HX0 - 11, s * 30, HTOP0 - 6)))
+    h = h.cut(band(zc - 11, zc + 11, 1.0, -40, 40))
+    for dz in (14, 18):
+        h = h.cut(band(zc + dz, zc + dz + 2, 1.0, -28, 28))
+    for sy in (1, -1):         # lens hole, flared so the deeper bore does not vignette
+        y = sy * CAM_BASELINE / 2
+        h = h.cut(Part.makeCylinder(CAM_LENS_D / 2, 30, V(CAM_SEAT_X - 5, y, zc), V(1, 0, 0)))
+        h = h.cut(Part.makeCone(CAM_LENS_D / 2, CAM_LENS_D / 2 + 8, 8, V(CAM_SEAT_X + 1.5, y, zc), V(1, 0, 0)))
+    return h.removeSplitter()
+
+def build_deck():
+    d = v5["build_deck"]()
+    for x, y in v5["DECK_FEET"]:          # 3.2 mm of material for a 3 mm insert above the 0.8 mm spacer key
+        d = d.fuse(Part.makeCylinder(FOOT_BOSS_R, FOOT_BOSS_H + 0.01, V(x, y, FLOOR - 0.01)))
+        d = d.cut(Part.makeCylinder(2.0, 30, V(x, y, TOP - 1)))
+    x0, x1, y0, y1 = JETSON_FEED
+    return d.cut(box(x0, x1, y0, y1, DECK_Z0 - 1, FLOOR + 1)).removeSplitter()
+
+def build_all():
+    body, roof, outer = build_shell()
+    return dict(Body=body.removeSplitter(), Roof=roof.removeSplitter(), Head=build_head(), ElectronicsDeck=build_deck())
+
+def print_pose(name, s):
+    """Copy of the part in its print orientation, resting on z = 0."""
+    s = s.copy()
+    if name in ("Body", "Roof"):
+        s.rotate(V(0, 0, 0), V(1, 0, 0), 180)
+    elif name == "Head":                                     # nose down: face normal (dz, 0, 12) -> -Z
+        lean = math.degrees(math.atan2(12.0, HTOPF - HB - 2))
+        s.rotate(V(0, 0, 0), V(0, 1, 0), 90 + lean)
+    b = s.optimalBoundingBox(False) if hasattr(s, "optimalBoundingBox") else s.BoundBox
+    s.translate(V(-b.XMin, -b.YMin, -b.ZMin))
+    return s
+
+COL = {"Body": (0.20, 0.21, 0.23), "Roof": (0.92, 0.92, 0.90), "Head": (0.20, 0.21, 0.23), "ElectronicsDeck": (0.30, 0.55, 0.85)}
+
+def build(doc, export_dir=None):
+    parts = build_all()
+    for n, s in parts.items():
+        o = doc.addObject("Part::Feature", n); o.Shape = s
+        if App.GuiUp:
+            o.ViewObject.ShapeColor = COL[n]
+        print("%-16s valid=%s solids=%d volume=%.1f cm3" % (n, s.isValid(), len(s.Solids), s.Volume / 1000), [round(q.Volume, 1) for q in s.Solids], flush=True)
+    doc.recompute()
+    if export_dir:
+        out = dict(parts); out["Deck_Spacer_x10"] = v5["spacer"]()
+        for n, s in out.items():
+            MeshPart.meshFromShape(Shape=print_pose(n, s), LinearDeflection=0.05, AngularDeflection=0.3).write(
+                os.path.join(export_dir, "HexapodV2_v6_%s.stl" % n))
+        doc.saveAs(os.path.join(export_dir, "hexapod_v2_cover_v6.FCStd"))
+    return parts
+
+if not globals().get("NO_AUTORUN"):
+    if App.GuiUp:
+        build(App.newDocument("HexapodCover_v6"))
+    else:
+        build(App.newDocument("HexapodCover_v6"), os.environ.get("COVER_OUT", _HERE))
