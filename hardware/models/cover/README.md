@@ -74,7 +74,8 @@ in the roof above the Jetson (M3, 32 mm pattern). Estimated internal rise at 15 
 Keep the four macros together and run in FreeCAD:
 - `HexapodV2_Cover_v5.FCMacro` - cover, head, deck with board standoffs (parameters at the top).
 - `HexapodV2_Carapace.FCMacro`, `HexapodV2_Shells.FCMacro` - detail helpers it loads.
-- `HexapodV2_Assemble.FCMacro` - full robot assembly from `../hexapod_v2.FCStd` (writes `../hexapod_v2_assembly.FCStd`).
+- `HexapodV2_Assemble.FCMacro` - full robot assembly from `../hexapod_v2.FCStd` with the legs of `../joint/v1`, `../tibia/v3` and
+  `../foot/v2` (writes `../hexapod_v2_assembly.FCStd`). Run it in the GUI, or the colours are lost.
 
 Note: `hexapod_v2_assembly.FCStd` / `hexapod_v2_cover_v5.FCStd` were saved with a newer FreeCAD than 1.1 - if they
 don't open cleanly, run the macros instead.

@@ -1,5 +1,7 @@
 # HexapodV2_Assemble.FCMacro
-# Builds a full hexapod_v2 assembly (neutral pose) from the existing parts in hexapod_v2.FCStd.
+# Builds a full hexapod_v2 assembly (neutral pose): body, servos and femur base from hexapod_v2.FCStd, legs from the
+# joint/v1 (hinge, femur, bearings), tibia/v3 and foot/v2 macros next to it.
+# Run in the FreeCAD GUI: colours are lost when saved headless. ASM_OUT overrides the output file.
 # Leg frame L: origin on the coxa axis at femur-axis height, X out, Y tangent, Z up.
 import math, sys, os, traceback
 import FreeCAD as App, Part
@@ -9,7 +11,8 @@ import tempfile
 HERE = "/home/claude/hex2"
 SRC = os.path.join(HERE, "hexapod_v2.FCStd") if os.path.isdir(HERE) else \
       os.path.expanduser("~/code/hexapod_v2/hardware/models/hexapod_v2.FCStd")
-OUT = os.path.join(os.path.dirname(SRC), "hexapod_v2_assembly.FCStd")
+MODELS = os.path.dirname(SRC)
+OUT = os.environ.get("ASM_OUT") or os.path.join(MODELS, "hexapod_v2_assembly.FCStd")
 RENDER = os.path.isdir(HERE)          # preview images only in the build sandbox
 
 def M(cols, t):
@@ -36,8 +39,22 @@ src = App.openDocument(SRC)
 def tip(name):
     return src.getObject(name).Tip.Shape.copy()
 
-HINGE, FEMUR, TIBIA, BOOT = tip("Body015"), tip("Body016"), tip("Body017"), tip("Body021")
+def lib(*path):
+    """Functions of another part macro, without running its main()."""
+    p = os.path.join(MODELS, *path)
+    code = open(p, encoding="utf-8").read().rstrip()
+    assert code.endswith("\nmain()"), p
+    env = {"__file__": p, "__name__": "lib"}
+    exec(compile(code[:-len("main()")], p, "exec"), env)
+    return env
+
+HINGE_V3, FEMUR_V2 = tip("Body015"), tip("Body016")
 BOTTOM, TOP, CORNER, SIDE = tip("Body005"), tip("Body003"), tip("Body006"), tip("Body007")
+JOINT, TIB, FOOT = (lib("joint", "v1", "HexapodV2_Joint_v1.FCMacro"), lib("tibia", "v3", "HexapodV2_Tibia_v3.FCMacro"),
+                    lib("foot", "v2", "HexapodV2_Foot_v2.FCMacro"))
+# Everything is copied out of src by now: shank() opens and closes the same file.
+HINGE, FEMUR = JOINT["bearing_ear"](HINGE_V3), JOINT["femur"](FEMUR_V2)
+TIBIA, SHIN, BOOT = JOINT["bearing_ear"](TIB["shank"](), V(0, 17, -42)), TIB["plate"](), FOOT["boot"]()
 
 # ---- measured geometry (see notes) ----
 HINGE_AXIS_Y, HINGE_FACE_Y, HINGE_BOLT_Z = 13.0, -17.2, 16.0
@@ -46,8 +63,7 @@ KNEE_F = V(-10.5, -79.5, 0)                              # knee axis in femur fr
 FEMUR_L = KNEE_F.Length                                  # 80.19
 KNEE_X = COXA + FEMUR_L
 TIBIA_IN_HINGE = V(0, -17, 42)                           # from your Leg layout
-BOOT_IN_HINGE = V(108.7, -49.5, 14)
-TIP_IN_HINGE = V(109.7, -49.5, 14)
+TIP_IN_HINGE = V(109.7, -49.5, 14)                       # defines the neutral pose, kept from the first boot
 L_TO_GLOBAL_Z = 16.0                                     # femur-axis height: hinge pin plate sits on the top plate (z=40)
 
 # hinge #1 on the coxa servo (axis vertical)
@@ -76,14 +92,27 @@ MS_FEM_F = M(((0, 1, 0), (-1, 0, 0), (0, 0, 1)), (0, 0, 0))
 dk = V(-0.2588, -0.9659, 0)
 MS_TIB_F = M(((dk.x, dk.y, 0), (-dk.y, dk.x, 0), (0, 0, 1)), (KNEE_F.x, KNEE_F.y, 0))
 
+def pivot():
+    """Bearing 693ZZ, and screw M3 x 8 with washers and insert, in the hinge frame."""
+    x, y = JOINT["AXIS"]
+    z0, w = JOINT["SEAT"], JOINT["BRG_W"]
+    c = lambda d, a, b: Part.makeCylinder(d / 2.0, b - a, V(x, y, a))
+    brg = c(JOINT["BRG_D"], z0, z0 + w).cut(c(3.0, z0 - 1, z0 + w + 1))
+    scr = c(5.5, z0 + w, z0 + w + 3).fuse([c(3.0, z0 + w - 8, z0 + w), c(6.0, 40.0, z0), c(JOINT["INSERT_D"], 37.0, 40.0)])
+    return brg, scr.removeSplitter()
+BEARING, SCREW = pivot()
+
 def leg_parts():
     p = []
     p.append(("HingeA_coxa", xf(HINGE, M1), "print"))
     p.append(("HingeA_femur", xf(HINGE, M2), "print"))
-    p.append(("Femur_v2", xf(FEMUR, MF), "print"))
-    p.append(("HingeA_tibia", xf(HINGE, M3), "print"))
-    p.append(("Tibia_v2", xf(TIBIA, tr(*TIBIA_IN_HINGE), M3), "print"))
-    p.append(("Boot", xf(BOOT, tr(*BOOT_IN_HINGE), M3), "boot"))
+    p.append(("Femur_v3", xf(FEMUR, MF), "print"))
+    p.append(("Tibia_v3", xf(TIBIA, tr(*TIBIA_IN_HINGE), M3), "print"))        # hinge fused in
+    p.append(("ShinPlate", xf(SHIN, tr(*TIBIA_IN_HINGE), M3), "shin"))
+    p.append(("Boot_v2", xf(BOOT, tr(*TIBIA_IN_HINGE), M3), "boot"))
+    for n, m in (("coxa", M1), ("femur", M2), ("tibia", M3)):
+        p.append(("Bearing_" + n, xf(BEARING, m), "steel"))
+        p.append(("Screw_" + n, xf(SCREW, m), "steel"))
     p.append(("Servo_coxa", xf(SERVO, MS_COXA), "servo"))
     p.append(("Horn_coxa", xf(HORN, MS_COXA), "horn"))
     p.append(("Servo_femur", xf(SERVO, MS_FEM_F, MF), "servo"))
@@ -114,7 +143,11 @@ MOUNTS = [("L0_FL", cx, cy, 45), ("L1_ML", 0, -SIDE_AXIS.y, 90), ("L2_RL", -cx, 
           ("L3_FR", cx, -cy, -45), ("L4_MR", 0, SIDE_AXIS.y, -90), ("L5_RR", -cx, -cy, -135)]
 
 COL = {"plate": (0.85, 0.85, 0.87), "mount": (0.95, 0.45, 0.08), "print": (0.25, 0.27, 0.30),
-       "boot": (0.05, 0.05, 0.05), "servo": (0.10, 0.25, 0.60), "horn": (0.9, 0.9, 0.9)}
+       "boot": (0.05, 0.05, 0.05), "shin": (0.91, 0.90, 0.86), "steel": (0.70, 0.71, 0.73), "servo": (0.10, 0.25, 0.60), "horn": (0.9, 0.9, 0.9)}
+
+for _, mx, my, _ in MOUNTS:                                   # joint/v1: coxa pivot holes drilled out for the inserts
+    TOP = TOP.cut(Part.makeCylinder(JOINT["INSERT_D"] / 2.0, 11, V(mx, my, 30)))
+body[1] = ("TopPlate", TOP, "plate")
 
 def build():
     doc = App.newDocument("hexapod_v2_assembly")
