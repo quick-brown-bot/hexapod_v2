@@ -14,7 +14,7 @@ are stronger than the profile's default and take longer than shown).
 |---|---|---|
 | `RearScale` | pale | 93 g / 2 h 21 min |
 | `FrontScale` | pale | 90 g / 2 h 29 min |
-| `Body` | dark | 40 g / 1 h 42 min |
+| `Body` | dark | 38 g / 1 h 43 min |
 | `Head` | dark | 35 g / 1 h 12 min |
 | `Visor` + `EyeRing_x2` | gloss black, accent | 4 g / 11 min |
 | `ElectronicsDeck` | black (it shows through the openings) | 114 g / 3 h 25 min |
@@ -49,6 +49,10 @@ The deck is 244 x 201 mm and the body 243 x 212 mm: clean the bed well, there is
 - **Cameras** on `CameraMount` (deck), 44 mm baseline, M2 slots at 21 mm spacing, height adjustable. Lens centre z = 78.
 - RJ25 cables from the MainBoard drop through its window and come up through a notch beside each LegBoard jack.
 
+- **Leg cables:** front legs come in through an 18 mm opening in each front corner of the band, rear legs through the openings at the back (14 mm
+  high), middle legs through the notch in the deck edge. Zip-tie slots sit just inside. Plugs go through one at a time, lying flat. The front
+  openings were missing in the first v7 (v5 had them); the pictures above do not show them yet. Routing on the legs: `joint/v1`.
+
 ## Joints
 - Scales to band: 8 x M3 x 8 from inside, inserts in the scales. Head to front scale: 4 x M3 x 8 from inside, inserts in the
   scale's blocks. The head's thinnest section is about 280 mm2, at its rear roof (v6 hung on a 0.5 x 0.4 mm edge).
@@ -74,7 +78,7 @@ The deck is 244 x 201 mm and the body 243 x 212 mm: clean the bed well, there is
   with 45 deg. Body heights under 75 mm (`gait z_min_m`) also make them hit it while walking.
 
 ## Not checked
-- Printed fit, strength of the loose band (flimsy until screwed to the scales), real cables, Jetson / camera hole patterns (86 x 58 and 21 x 12.5 assumed).
+- Printed fit, strength of the loose band (flimsy until screwed to the scales), real cables (routes were checked in CAD with a 6 mm sleeve), Jetson / camera hole patterns (86 x 58 and 21 x 12.5 assumed).
 
 ## Regenerate
 Needs the v5 macro and helpers in the parent folder. Run `HexapodV2_Cover_v7.FCMacro` in FreeCAD, or with `FreeCADCmd`.

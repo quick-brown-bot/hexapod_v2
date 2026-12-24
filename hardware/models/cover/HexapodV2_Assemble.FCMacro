@@ -53,7 +53,7 @@ BOTTOM, TOP, CORNER, SIDE = tip("Body005"), tip("Body003"), tip("Body006"), tip(
 JOINT, TIB, FOOT = (lib("joint", "v1", "HexapodV2_Joint_v1.FCMacro"), lib("tibia", "v3", "HexapodV2_Tibia_v3.FCMacro"),
                     lib("foot", "v2", "HexapodV2_Foot_v2.FCMacro"))
 # Everything is copied out of src by now: shank() opens and closes the same file.
-HINGE, FEMUR = JOINT["bearing_ear"](HINGE_V3), JOINT["femur"](FEMUR_V2)
+HINGE, FEMUR, COVER = JOINT["bearing_ear"](HINGE_V3), JOINT["femur"](FEMUR_V2), JOINT["femur_cover"]()
 TIBIA, SHIN, BOOT = JOINT["bearing_ear"](TIB["shank"](), V(0, 17, -42)), TIB["plate"](), FOOT["boot"]()
 
 # ---- measured geometry (see notes) ----
@@ -107,6 +107,7 @@ def leg_parts():
     p.append(("HingeA_coxa", xf(HINGE, M1), "print"))
     p.append(("HingeA_femur", xf(HINGE, M2), "print"))
     p.append(("Femur_v3", xf(FEMUR, MF), "print"))
+    p.append(("FemurCover", xf(COVER, MF), "shin"))
     p.append(("Tibia_v3", xf(TIBIA, tr(*TIBIA_IN_HINGE), M3), "print"))        # hinge fused in
     p.append(("ShinPlate", xf(SHIN, tr(*TIBIA_IN_HINGE), M3), "shin"))
     p.append(("Boot_v2", xf(BOOT, tr(*TIBIA_IN_HINGE), M3), "boot"))

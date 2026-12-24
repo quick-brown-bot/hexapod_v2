@@ -160,6 +160,30 @@ def visor_place(s):
     s.translate(V(fline(78.0) - 5.25, 0, 78.0))
     return s
 
+# ---------------- front leg cables ----------------
+def front_frame(sy):
+    """Front facet of the band: corner point, unit vectors along it (outwards) and out of it."""
+    (ax, ay), (bx, by) = PLAN[0], PLAN[1]
+    l = math.hypot(bx - ax, by - ay)
+    t = V((bx - ax) / l, (by - ay) / l, 0)
+    n = V(t.y, -t.x, 0)
+    return V(ax, sy * ay, 0), V(t.x, sy * t.y, 0), V(n.x, sy * n.y, 0)
+
+CUL_T, CUL_W, CUL_IN = 30.0, 18.0, 7.5          # centre along the facet, width, depth into the deck; clear of the magnet tower and FL PCB
+
+def front_culvert(sy, chamfer=False):
+    o, t, n = front_frame(sy)
+    def ring_at(d, g):
+        q = [o + t * (CUL_T + e) + n * d + V(0, 0, z) for e, z in
+             ((-CUL_W / 2 - g, ZLOW - 1), (CUL_W / 2 + g, ZLOW - 1), (CUL_W / 2 + g, ZLOW + 12 + g), (-CUL_W / 2 - g, ZLOW + 12 + g))]
+        return Part.makePolygon(q + [q[0]])
+    return loft([ring_at(-3.5, -1.0), ring_at(1.5, 4.0)]) if chamfer else loft([ring_at(-CUL_IN, 0), ring_at(8, 0)])
+
+def front_tie(sy):
+    o, t, n = front_frame(sy)
+    p = o + t * CUL_T - n * (CUL_IN + 1.5 + 2.75)
+    return p.x, p.y, math.degrees(math.atan2(t.y, t.x))
+
 # ---------------- shell ----------------
 def lip(inset_z, x0, x1):
     ins = WALL + 0.65                                                     # 0.3 mm clear at the lip's lower edge
@@ -190,14 +214,14 @@ def build_shell():
     for sy in (1, -1):
         for s in slot_row(-96, 27, sy * 104, 55.5, 66.5, sy):                                       # intake, one long group per flank
             body = body.cut(s)
-        cul = box(-126, -112, min(sy * 56, sy * 77), max(sy * 56, sy * 77), ZLOW - 1, ZLOW + 12)    # rear leg cables
+        cul = box(-126, -112, min(sy * 56, sy * 77), max(sy * 56, sy * 77), ZLOW - 1, ZLOW + 14)    # rear leg cables
         body = body.cut(cul)
         q = []
-        for x, g in ((-124, 4.0), (-119, -1.0)):                                                    # 45 deg chamfer outside
-            y0, y1, z1 = sy * 56 - sy * g, sy * 77 + sy * g, ZLOW + 12 + g
+        for x, g in ((-123, 3.0), (-119, -1.0)):                                                    # 45 deg chamfer outside
+            y0, y1, z1 = sy * 56 - sy * g, sy * 77 + sy * g, ZLOW + 14 + g
             w = [V(x, y0, ZLOW - 1), V(x, y1, ZLOW - 1), V(x, y1, z1), V(x, y0, z1)]
             q.append(Part.makePolygon(w + [w[0]]))
-        body = body.cut(loft(q))
+        body = body.cut(loft(q)).cut(front_culvert(sy)).cut(front_culvert(sy, True))                  # rear bezel, front leg cables
     for i in range(7):                                                                              # rear grille, same slots
         y = -21 + i * 6
         q = [V(-126, -y, 55.5), V(-126, -y - 3.46, 55.5), V(-126, -y - 3.46 - 6.35, 66.5), V(-126, -y - 6.35, 66.5)]
@@ -269,7 +293,7 @@ LB_RESTS = [(8.0, 3.5), (25.2, 4.8), (38.6, 4.2)]
 RJ_OPEN = ("RL", "ML", "RR", "MR", "FR")
 FAN_FEET = [(12.0, s * y) for y in (29.0, 36.0) for s in (1, -1)]
 CAM_FEET = [(121.5, 24.0), (121.5, -24.0)]
-TIES = [(-114.0, 67.0, 90), (-114.0, -67.0, 90), (101.0, 63.0, 90), (101.0, -63.0, 90), (-10.0, 97.0, 0), (-10.0, -97.0, 0),
+TIES = [(-114.0, 67.0, 90), (-114.0, -67.0, 90), front_tie(1), front_tie(-1), (-10.0, 97.0, 0), (-10.0, -97.0, 0),
         (-20.0, 34.0, 0), (-20.0, -34.0, 0)]
 
 def cyl(r, h, x, y, z):
@@ -290,6 +314,7 @@ def build_deck():
     cuts += [v5["board_box"](b, -21, -10, -1, 15, DECK_Z0 - 1, FLOOR + 9) for b in BOARDS if b["name"] in RJ_OPEN]     # RJ25 cables come up here
     for sy in (1, -1):                                                  # middle-leg cable notch through the rib
         cuts.append(box(-4.5, 17, min(sy * 93.5, sy * 110), max(sy * 93.5, sy * 110), DECK_Z0 - 1, FLOOR + 9))
+    cuts += [front_culvert(sy) for sy in (1, -1)]
     for c in cuts:
         d = d.cut(c)
     for x, y in v5["DECK_FEET"]:

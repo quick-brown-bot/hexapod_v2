@@ -1,7 +1,7 @@
 # hexapod_v2 joint v1: ball bearing on the free side of every leg joint. Units mm. See README.md.
 # Reads hexapod_v2.FCStd and tibia/v3, changes neither. The servo-horn side is untouched.
 # Run in FreeCAD, or headless: JOINT_OUT=<dir> FreeCADCmd HexapodV2_Joint_v1.FCMacro
-import os
+import math, os
 import FreeCAD as App, Part, MeshPart
 V = App.Vector
 
@@ -22,6 +22,16 @@ INSERT_D = 4.0                      # hole for an M3 x 3 heat-set insert, same a
 WALL_PAD = 1.0                      # femur wall 2.5 -> 3.5 at the pivots
 PIVOTS = ((0.0, 0.0), (-10.5, -79.5))   # Femur_v2 frame, wall outer face at z = -31
 
+# Cable channel on top of the femur and its cover. Side view (a, h): origin on the hip axis, a towards the knee, h up.
+# Outline of Femur_v2 from the hip end over the top to the knee end:
+RIM = ((-9.86, -13.15), (-12.94, 10.14), (-10.36, 13.51), (40.09, 20.17), (90.54, 13.55), (93.12, 10.19), (90.07, -13.11))
+CH_Z, CH_W, CH_D = -19.0, 5.0, 2.0          # channel: centre, bottom width, depth (sides 45 deg); a servo lead is about 4 x 1.5
+COV_Z0, COV_Z1, COV_T, COV_SIDE = -28.0, -5.0, 2.0, 1.6
+COV_GAP, COV_LOW = 2.6, -6.0                # room for the lead behind the two end hoods; how far down they reach
+SLOT_TOP = 3.0                              # upper edge of the lead slot in both ends of the femur (3.2): the cover hooks under it
+HOOK = 1.0
+COV_SCREW = (40.09, -10.2)                  # a, z: M3 x 6 countersunk into an insert, 4.5 deep
+
 
 def cyl(d, z0, z1, x, y):
     return Part.makeCylinder(d / 2.0, z1 - z0, V(x, y, z0))
@@ -39,7 +49,102 @@ def bearing_ear(s, move=V(0, 0, 0)):
     return s.fuse(pad).cut(cut).removeSplitter()
 
 
+def side(pts, z0, z1):
+    """Prism from a side view outline, in the femur frame."""
+    p = V(*PIVOTS[0], 0)
+    u = (V(*PIVOTS[1], 0) - p).normalize()
+    w = V(0, 0, 1).cross(u)
+    q = [p + u * a + w * h + V(0, 0, z0) for a, h in pts]
+    return Part.Face(Part.makePolygon(q + [q[0]])).extrude(V(0, 0, z1 - z0))
+
+
+def rim(end, corner, top, low):
+    """RIM moved outwards by end / corner / top on the end faces, corner chamfers and top; ends cut level at height low."""
+    ds, ln = (end, corner, top, top, corner, end), []
+    for (x0, y0), (x1, y1), d in zip(RIM, RIM[1:], ds):
+        l = math.hypot(x1 - x0, y1 - y0)
+        nx, ny = -(y1 - y0) / l, (x1 - x0) / l
+        ln.append((nx, ny, nx * x0 + ny * y0 + d))
+    ln = [(0, 1, low)] + ln + [(0, 1, low)]
+    out = []
+    for (a, b, c), (d, e, f) in zip(ln, ln[1:]):
+        k = a * e - d * b
+        out.append(((c * e - f * b) / k, (a * f - d * c) / k))
+    return out
+
+
+def channel():
+    """Groove over the whole top, open at both ends."""
+    b, top = CH_W / 2, rim(0, 0, 0.5, COV_LOW)[2:5]
+    lay = []
+    for lo, hi in ((0, 1), (1, 2)):
+        (a0, h0), (a1, h1) = top[lo], top[hi]
+        l = math.hypot(a1 - a0, h1 - h0)
+        t, n = ((a1 - a0) / l, (h1 - h0) / l), (-(h1 - h0) / l, (a1 - a0) / l)
+        e0, e1 = (8, 0.4) if lo == 0 else (0.4, 8)
+        p = V(*PIVOTS[0], 0)
+        u = (V(*PIVOTS[1], 0) - p).normalize()
+        w = V(0, 0, 1).cross(u)
+        at = lambda s, d, z: p + u * (a0 + t[0] * s + n[0] * d) + w * (h0 + t[1] * s + n[1] * d) + V(0, 0, z)
+        dp = CH_D + 0.5
+        q = [at(-e0, d, CH_Z + z) for z, d in ((-b, -dp), (b, -dp), (b + dp, 0), (-b - dp, 0))]
+        lay.append(Part.Face(Part.makePolygon(q + [q[0]])).extrude(at(l + e1, 0, 0) - at(-e0, 0, 0)))
+    return lay
+
+
+def screw_axis(d0, d1, h0, h1):
+    p = V(*PIVOTS[0], 0)
+    u = (V(*PIVOTS[1], 0) - p).normalize()
+    w = V(0, 0, 1).cross(u)
+    o = p + u * COV_SCREW[0] + w * h0 + V(0, 0, COV_SCREW[1])
+    return Part.makeCylinder(d0 / 2, h1 - h0, o, w) if d0 == d1 else Part.makeCone(d0 / 2, d1 / 2, h1 - h0, o, w)
+
+
+def femur_cover():
+    """Snap-on cover for the knee lead, in the femur frame. Prints on its side, COV_Z0 face down."""
+    out, seat = rim(COV_GAP + COV_T, 3.0, COV_T, COV_LOW), rim(0.15, 0.15, 0, COV_LOW)
+    s = side(out + seat[::-1], COV_Z0, COV_Z1)
+    rimv = [v.Point for v in side(out, COV_Z0, COV_Z1).Vertexes]                # long outer edges, not the two hood bottoms
+    edges = [e for e in s.Edges if abs(e.Vertexes[0].Z - e.Vertexes[-1].Z) < 1e-6 and
+             all(any((v.Point - q).Length < 1e-4 for q in rimv) for v in e.Vertexes)]
+    s = s.makeChamfer(0.8, edges)
+    z0, z1 = COV_Z0 + COV_SIDE, COV_Z1 - COV_SIDE
+    lo = COV_LOW - 0.1
+    near, far, deep = rim(0.15, 0.15, 0, lo), rim(COV_GAP, 1.0, 0, lo), rim(-0.5, -0.5, 0, lo)
+    for part in (slice(0, 3), slice(4, 7)):                      # room behind the hoods; stepped 45 deg roof on the print's upper side
+        for g in [0.2 * j for j in range(13)]:
+            t = 1 - g / COV_GAP
+            q = [(a + (c - a) * t, b + (d - b) * t) for (a, b), (c, d) in zip(near[part], far[part])]
+            s = s.cut(side(q + deep[part][::-1], z0, z1 - COV_GAP + g))
+    # way out for both leads: over the hip corner, towards the body
+    (ax, ah), (bx, bh) = out[1], out[2]
+    s = s.cut(side([(ax - 3, ah - 3.0), (ax - 3, bh + 5), (bx + 4.5, bh + 5), (bx + 4.5, 5), (-12, 5), (-12, ah - 3.0)], z0 + 1.5, z1 - 3.0))
+    for sg, (a0, a1) in ((1, (seat[0], seat[1])), (-1, (seat[6], seat[5]))):     # hooks under the slot edge, on both side walls
+        f = lambda h: a0[0] + (a1[0] - a0[0]) * (h - a0[1]) / (a1[1] - a0[1])
+        pts = [(f(SLOT_TOP) - sg * 0.3, SLOT_TOP), (f(SLOT_TOP) + sg * HOOK, SLOT_TOP), (f(1.0) - sg * 0.3, 0.6)]
+        for za, zb in ((COV_Z0, z0), (z1, COV_Z1)):
+            s = s.fuse(side(pts, za, zb))
+    s = s.cut([screw_axis(3.4, 3.4, 10, 30), screw_axis(3.4, 6.4, RIM[3][1] + COV_T - 1.5, RIM[3][1] + COV_T), screw_axis(6.4, 6.4, RIM[3][1] + COV_T, 26)])
+    for i in range(3):                                           # raked slots, the pattern of cover and shank
+        s = s.cut(raked(9.0 + 6.0 * i, 0.8))
+    return s.removeSplitter()
+
+
+def raked(a, depth):
+    """One 3 mm slot across the cover's top, 30 deg rake, depth deep, on the hip half."""
+    p = V(*PIVOTS[0], 0)
+    u = (V(*PIVOTS[1], 0) - p).normalize()
+    w = V(0, 0, 1).cross(u)
+    (a0, h0), (a1, h1) = rim(0, 0, COV_T - depth, COV_LOW)[2:4]
+    k = (h1 - h0) / (a1 - a0)
+    q = [p + u * x + w * (h0 + (x - a0) * k) + V(0, 0, z) for x, z in ((a, -24.0), (a + 3.46, -24.0), (a + 3.46 + 7.8, -10.5), (a + 7.8, -10.5))]
+    return Part.Face(Part.makePolygon(q + [q[0]])).extrude(w * 5)
+
+
 def femur(s):
+    flat = rim(0, 0, 0, COV_LOW)[2:5]                             # the raised badge goes, the cover sits there
+    s = s.cut(channel() + [side(flat + [(a, 30) for a, _ in flat[::-1]], -32, 1),
+                           screw_axis(INSERT_D, INSERT_D, RIM[3][1] - 4.5, 25)])
     for x, y in PIVOTS:
         s = s.fuse(cyl(10.0, -31 - WALL_PAD, -30.5, x, y))
     for x, y in PIVOTS:
@@ -65,7 +170,7 @@ def main():
     tip = lambda l: [o for o in doc.Objects if o.Label == l and o.TypeId == "PartDesign::Body"][0].Tip.Shape.copy()
     hinge, fem = tip("HingeA_v3"), tip("Femur_v2")
     App.closeDocument(doc.Name)
-    out = dict(HingeA_v4=bearing_ear(hinge), Femur_v3=femur(fem), TestPiece=test_piece())
+    out = dict(HingeA_v4=bearing_ear(hinge), Femur_v3=femur(fem), FemurCover=femur_cover(), TestPiece=test_piece())
     mac = os.path.join(MODELS, "tibia", "v3", "HexapodV2_Tibia_v3.FCMacro")
     src = open(mac).read()
     assert src.rstrip().endswith("main()")
