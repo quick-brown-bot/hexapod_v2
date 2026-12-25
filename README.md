@@ -1,5 +1,13 @@
 # Hexapod
 
+![Hexapod walking on the Moon, Earth in the sky](hardware/models/cover/v7/ujecia/ksiezyc.jpg)
+
+| | | |
+|:---:|:---:|:---:|
+| ![Hexapod under an aurora](hardware/models/cover/v7/ujecia/zorza.jpg) | ![Hexapod at sunset](hardware/models/cover/v7/ujecia/zachod.jpg) | ![Hexapod in a red desert, seen from behind](hardware/models/cover/v7/ujecia/kanion.jpg) |
+
+*Renders of the current CAD model ([cover v7](hardware/models/cover/v7/README.md)). The new cover and legs are not printed yet.*
+
 An ESP32-powered hexapod robot built as a long-term robotics and embedded systems project.
 
 The goal is not just to make a robot walk, but to learn and at the same time build a platform that is easy to experiment with, tune, and extend. Most robot behavior is configurable at runtime, control inputs are transport-independent, and the motion stack is organized into separated components.
