@@ -15,9 +15,15 @@ face_frame, board_map, _place = v5["face_frame"], v5["board_map"], v5["_place"]
 TOP, WALL, FLOOR, DECK_Z0, DECK_T = v5["TOP"], v5["WALL"], v5["FLOOR"], v5["DECK_Z0"], v5["DECK_T"]
 
 # ---------------- layout changes against v5 ----------------
-JETSON_LIFT = 17.8                     # carrier underside at z 71.4: port plugs clear the FR LegBoard, FL RJ25 plug fits below
-v5["JETSON"] = (19, 119, -39.5, 39.5)
-JETSON_HOLES = [(69 + sx * 43, sy * 29) for sx in (1, -1) for sy in (1, -1)]
+# Jetson Nano on a JETSON-IO-BASE-A carrier, 100 x 80, turned so that its ports face the head. Positions read from photos.
+JET_Z, JET_H = 74.4, 40.0                                    # carrier underside; height up to the top of its own fan
+JET_X, JET_Y = 84.0, 6.0                                     # port edge; middle of the 100 mm side (between the FR and FL servo plugs)
+def jet(u, v):
+    """Carrier -> body frame. u: along the port edge from the power jack, v: from the port edge backwards."""
+    return JET_X - v, JET_Y + u - 50.0
+v5["JETSON"] = (JET_X - 80, JET_X, JET_Y - 50, JET_Y + 50)
+JETSON_HOLES = [jet(u, v) for u in (4, 90) for v in (17, 75)]
+FAN_X, FAN_Y = jet(49.0, 60.0)
 for b in v5["BOARDS"]:
     x0, x1, y0, y1 = b["tray"]
     dx, dy = {"FL": (11, -14), "RR": (0, 6)}.get(b["name"], (0, 0))
@@ -32,9 +38,11 @@ LEAN = 0.466                                                                    
 RAKE = [(-131, 100.0, 76), (8, 116.06, 78.3)]                                       # rear scale: x, top z, flat half width
 HUMP = [(-14, 127.0, 67), (64, 127.0, 67), (130, 64.3, 62)]                         # front scale
 SPLIT = 0.0                                                                        # scale joint; front scale overhangs to -12
-EXH_W = 62.0                                                                       # half width of the exhaust slot / fan plate
-PLATE_Z0, PLATE_T = 113.4, 2.0                                                     # fan plate; the fan hangs below it (heatsink up to 31 mm)
-FAN_X, FAN_BORE = 44.0, 19.0
+EXH_W = 62.0                                                                       # half width of the air slot / baffle
+PLATE_Z0, PLATE_T = 113.4, 2.0                                                     # air baffle round the top of the Jetson's fan
+FAN_OPEN = 45.0                                                                    # square opening for the 40 mm fan
+BAFFLE_SCREWS = [(x, s * 54.0) for x in (9.0, 59.0) for s in (1, -1)]
+ANT_X, ANT_Y, ANT_D = -18.0, 68.0, 6.8                                             # SMA sockets in the rear scale's top, beside the air slot
 SCREWS_R = [(x, s * y) for x, y in ((-95, 91), (-20, 97)) for s in (1, -1)]
 SCREWS_F = [(x, s * y) for x, y in ((42, 96.5), (86, 88)) for s in (1, -1)]
 HEAD_W, HX_R, HX_K, HX_F = 45.0, 80.0, 113.0, 150.0
@@ -121,7 +129,7 @@ def head_solid(grow=0.0, inner=False):
 def band(z0, z1, d0, d1, y):
     return xz_prism([(fline(z0) - d1, z0), (fline(z0) - d0, z0), (fline(z1) - d0, z1), (fline(z1) - d1, z1)], -y, y)
 
-HEAD_SCREWS = [(x, z) for x in (96.0, 104.0) for z in (79.0,)]
+HEAD_SCREWS = [(97.5, 90.0), (107.0, 79.0)]                             # above and ahead of the power plug
 
 def build_head():
     h = head_solid().removeSplitter()
@@ -132,6 +140,7 @@ def build_head():
         raise RuntimeError("head face edges: %d" % len(face))
     h = h.makeChamfer(1.0, face).cut(head_solid(inner=True))
     h = h.cut(box(HX_R - 5, 93.5, -60, 60, 0, 95.0))                       # cheeks start ahead of the Jetson's ports
+    h = h.cut(box(HX_R - 5, 105.0, -43.7, 0, 40.0, 88.0))                   # room for the power plug beside the right cheek, open below
     lid = Part.Face(Part.makePolygon([V(0, -33, 88.156), V(0, 0, 83), V(0, 33, 88.156), V(0, 33, 95), V(0, -33, 95), V(0, -33, 88.156)])).extrude(V(200, 0, 0))
     lid = lid.common(band(80.0, 92.0, -1, 1.7, 33.0))                       # brow: hides a sliver of each eye ring
     h = h.cut(band(68.0, 88.0, -5, 12, 32.0).cut(lid)).cut(band(66.2, 89.8, 2.6, 12, 34.5))   # visor window + pocket from inside
@@ -238,6 +247,10 @@ def build_shell():
     lap_root = rear_o.cut(lap_i).common(box(SPLIT - 6, SPLIT - 0.4, -200, 200, SEAM, 200))
     lap = lap.cut(box(SPLIT - 0.4, 50, -74, 74, 0, 200))                                              # sides only: the fan plate closes the top
     rear = rear.fuse(lap_root).fuse(lap).fuse(lip(0, -130, SPLIT - 0.4).common(A))
+    k = (RAKE[1][1] - RAKE[0][1]) / (RAKE[1][0] - RAKE[0][0])
+    n = V(-k, 0, 1); n.normalize()
+    for sy in (1, -1):                                                                                # antenna sockets, square to the top
+        rear = rear.cut(Part.makeCylinder(ANT_D / 2, 12, V(ANT_X, sy * ANT_Y, RAKE[0][1] + k * (ANT_X - RAKE[0][0])) - n * 6, n))
     # ---- front scale ----
     front_o = A.common(Gf).common(HIGH)
     fin = Ai.common(Gfi)
@@ -249,14 +262,16 @@ def build_shell():
         walls(0.2).common(gable([(x, z + 0.4, w + 0.2) for x, z, w in RAKE])))
     bulk = bulk.cut(box(-5, 5, -EXH_W, EXH_W, PLATE_Z0 + PLATE_T, 124.7))
     front = front.fuse(bulk)
-    zr = PLATE_Z0 + PLATE_T + 1.0                                                                     # 1 mm foam on the fan plate
-    for y0, y1 in ((-EXH_W, -EXH_W + 2.4), (EXH_W - 2.4, EXH_W), (-22.2, -20.8), (20.8, 22.2)):
+    zr = PLATE_Z0 + PLATE_T                                                                           # the baffle screws on here
+    for y0, y1 in ((-EXH_W, -EXH_W + 2.4), (EXH_W - 2.4, EXH_W), (-32.2, -30.8), (30.8, 32.2)):
         x1 = 68 if abs(y0) > 40 or abs(y1) > 40 else 12
         front = front.fuse(box(SPLIT, x1, y0, y1, zr, 126).common(front_o))
     front = front.fuse(box(65.6, 68, -EXH_W, EXH_W, zr, 126).common(front_o))
+    for x, y in BAFFLE_SCREWS:
+        front = front.fuse(Part.makeCylinder(4.5, 20, V(x, y, zr)).common(front_o))
     front = front.fuse(lip(0, SPLIT + 6, 200).common(A))
     for sy in (1, -1):                                                                                # head / pillar blocks
-        front = front.fuse(box(91, 109, min(sy * 45.3, sy * 57), max(sy * 45.3, sy * 57), SEAM, 120).common(front_o))
+        front = front.fuse(box(91, 112, min(sy * 45.3, sy * 57), max(sy * 45.3, sy * 57), SEAM, 120).common(front_o))
     front = front.cut(fit).cut(box(117, 140, -80, 80, 0, 200))                                        # no knife edge at the nose
     xe = HUMP[1][0] + (HUMP[1][1] - 105.6 - 1.0) / 0.95                                               # nor above the head's roof
     front = front.cut(box(xe, 130, -HEAD_W - HFIT, HEAD_W + HFIT, 0, HUMP[1][1]))
@@ -265,6 +280,8 @@ def build_shell():
     for sy in (1, -1):
         for x, z in HEAD_SCREWS:
             front = front.cut(Part.makeCylinder(2.0, 6.5, V(x, sy * (HEAD_W + HFIT - 0.05), z), V(0, sy, 0)))
+    for x, y in BAFFLE_SCREWS:
+        front = front.cut(Part.makeCylinder(2.0, 5.5, V(x, y, zr - 0.01)))
     # lip relief: tabs, pads, webs, rear bosses
     relief = [box(x - 5.4, x + 5.4, min(y * 0.8, y * 1.3), max(y * 0.8, y * 1.3), SEAM - 4, SEAM) for x, y in SCREWS_R + SCREWS_F]
     relief += [box(x - 2.9, x + 2.9, -120, 120, SEAM - 4, SEAM) for x in PADS]
@@ -291,7 +308,8 @@ def build_shell():
 LB_HOLES = v5["LB_HOLES"]
 LB_RESTS = [(8.0, 3.5), (25.2, 4.8), (38.6, 4.2)]
 RJ_OPEN = ("RL", "ML", "RR", "MR", "FR")
-FAN_FEET = [(12.0, s * y) for y in (29.0, 36.0) for s in (1, -1)]
+STAND_X = sorted({x for x, _ in JETSON_HOLES})
+STAND_FEET = [(x, s * y) for x in STAND_X for y in (28.0, 35.0) for s in (1, -1)]
 CAM_FEET = [(121.5, 24.0), (121.5, -24.0)]
 TIES = [(-114.0, 67.0, 90), (-114.0, -67.0, 90), front_tie(1), front_tie(-1), (-10.0, 97.0, 0), (-10.0, -97.0, 0),
         (-20.0, 34.0, 0), (-20.0, -34.0, 0)]
@@ -319,8 +337,6 @@ def build_deck():
         d = d.cut(c)
     for x, y in v5["DECK_FEET"]:
         d = d.fuse(cyl(4.6, 1.01, x, y, FLOOR - 0.01)).cut(cyl(2.0, 30, x, y, TOP - 1)).cut(cyl(v5["SPACER_OD"] / 2 + 0.25, v5["SPACER_KEY"] + 0.01, x, y, DECK_Z0 - 0.01))
-    for x, y in JETSON_HOLES:
-        d = d.fuse(cyl(4.5, JETSON_LIFT, x, y, FLOOR - 0.01)).cut(cyl(1.6, 7, x, y, FLOOR + JETSON_LIFT - 7))
     for x, y in v5["MAIN_HOLES"]:
         d = d.fuse(cyl(4.0, 15.01, x, y, FLOOR - 0.01)).cut(cyl(2.0, 6, x, y, v5["PCB_Z"] - 6))
     for b in BOARDS:
@@ -335,27 +351,31 @@ def build_deck():
             d = d.fuse(cyl(2.0, 3.91, x, y, FLOOR - 0.01))
     for m in MAGNETS:
         d = d.fuse(v5["magnet_tower"](*m))
-    for x, y in FAN_FEET + CAM_FEET:
+    for x, y in STAND_FEET + CAM_FEET:
         d = d.cut(cyl(1.7, 10, x, y, DECK_Z0 - 1))
     return d.removeSplitter()
 
-def build_fan_mount():
-    z0 = PLATE_Z0
-    p = box(0.6, 67.5, -EXH_W, EXH_W, z0, z0 + PLATE_T)
-    for s in (1, -1):
-        a, b = sorted((s * 25.5, s * 39.5))
-        p = p.fuse(box(6.5, 17.5, a, b, FLOOR, z0 + 0.01))
-        a, b = sorted((s * 32, s * 35))
-        p = p.fuse(xz_prism([(17, z0 - 16), (17, z0 + 0.01), (66, z0 + 0.01), (66, z0 - 5)], a, b))      # rib along the arm
-        a, b = sorted((s * 39, s * 60))
-        p = p.fuse(box(14.5, 17.5, a, b, z0 - 5, z0 + 0.01))
-    p = p.cut(cyl(FAN_BORE, 10, FAN_X, 0, z0 - 3))
-    for dx in (-16, 16):
-        for dy in (-16, 16):
-            p = p.cut(cyl(1.7, 10, FAN_X + dx, dy, z0 - 3))
-    for x, y in FAN_FEET:
-        p = p.cut(cyl(2.0, 8, x, y, FLOOR - 0.01))
+def build_stand(x):
+    """Portal under two Jetson screws (print 2, lying on its side). Its ends pass over the LegBoards, cables run through it."""
+    yl, yr = sorted(y for hx, y in JETSON_HOLES if hx == x)
+    q = [(-39, FLOOR), (-39, 61), (yl - 4, 67), (yl - 4, JET_Z), (yl + 4, JET_Z), (yl + 4, JET_Z - 4), (yr - 4.5, JET_Z - 4), (yr - 4.5, JET_Z),
+         (yr + 4.5, JET_Z), (yr + 4.5, 68.7), (43.2, 68.7), (39, 62), (39, FLOOR), (24, FLOOR), (24, 61), (21, 64), (-21, 64), (-24, 61), (-24, FLOOR)]
+    w = [V(x - 5, y, z) for y, z in q]
+    p = Part.Face(Part.makePolygon(w + [w[0]])).extrude(V(10, 0, 0))
+    for y in (yl, yr):
+        p = p.cut(cyl(1.6, 9, x, y, JET_Z - 6))
+    for fx, fy in STAND_FEET:
+        if fx == x:
+            p = p.cut(cyl(2.0, 7, fx, fy, FLOOR - 0.01))
     return p.removeSplitter()
+
+def build_baffle():
+    """Keeps the fresh air from the rear slot apart from the warm air round the heatsink. Screws to the front scale."""
+    h = FAN_OPEN / 2
+    p = box(0.6, 67.5, -EXH_W, EXH_W, PLATE_Z0, PLATE_Z0 + PLATE_T).cut(box(max(FAN_X - h, 3.4), FAN_X + h, FAN_Y - h, FAN_Y + h, 100, 130))
+    for x, y in BAFFLE_SCREWS:
+        p = p.cut(cyl(1.7, 10, x, y, PLATE_Z0 - 3))
+    return p
 
 def build_cam_mount():
     p = box(117, 131, -31, 31, FLOOR, FLOOR + 6).fuse(box(128, 131, -35.5, 35.5, FLOOR, 92))
@@ -395,9 +415,35 @@ def build_end_panel(front=True):
         p.rotate(V(0, 0, 0), V(0, 0, 1), 180)                            # same part at both ends
     return p
 
+# ---------------- bought parts, shown for reference only (not exported) ----------------
+ANT_L, ANT_TILT = 195.0, 45.0                                             # length over all (assumed), lean backwards from the socket's axis
+
+def build_antenna(sy=1, tilt=ANT_TILT):
+    """5 dBi stick antenna with a hinge on its SMA socket."""
+    cone = lambda r0, r1, a, b: Part.makeCone(r0, r1, b - a, V(0, 0, a)) if r0 != r1 else Part.makeCylinder(r0, b - a, V(0, 0, a))
+    base = cone(3.2, 3.2, -11, 8).fuse([cone(5, 5, -4.4, -WALL), cone(4.6, 4.6, 0, 3), cone(5, 5, 6, 26), Part.makeSphere(5, V(0, 0, 26))])
+    whip = cone(5, 6.5, 26, 50).fuse([cone(6.5, 4, 50, ANT_L - 12), cone(4, 4, ANT_L - 12, ANT_L)])
+    whip.rotate(V(0, 0, 26), V(0, 1, 0), -tilt)
+    s = base.fuse(whip)
+    k = (RAKE[1][1] - RAKE[0][1]) / (RAKE[1][0] - RAKE[0][0])
+    s.rotate(V(0, 0, 0), V(0, 1, 0), -math.degrees(math.atan(k)))
+    s.translate(V(ANT_X, sy * ANT_Y, RAKE[0][1] + k * (ANT_X - RAKE[0][0])))
+    return s
+
+def build_jetson():
+    """Carrier, ports, module with heatsink and fan; positions read from photos (+/- 2 mm)."""
+    def b(u0, u1, v0, v1, z0, z1):
+        (xa, ya), (xb, yb) = jet(u0, v0), jet(u1, v1)
+        return box(min(xa, xb), max(xa, xb), min(ya, yb), max(ya, yb), JET_Z + z0, JET_Z + z1)
+    fu, fv = 49.0, 60.0
+    fan = b(fu - 20, fu + 20, fv - 20, fv + 20, 30, JET_H).cut(cyl(18.5, 12, FAN_X, FAN_Y, JET_Z + 29)).fuse(cyl(12, JET_H - 30, FAN_X, FAN_Y, JET_Z + 30))
+    return Part.makeCompound([b(0, 100, 0, 80, 0, 1.6), b(1.5, 10.5, -3, 11, 1.6, 12.6), b(14, 32, -3, 16, 1.6, 17.6), b(36, 49.5, -3, 15, 1.6, 17.6),
+                              b(53, 66.5, -3, 15, 1.6, 17.6), b(69, 85, -3, 18, 1.6, 15.1), b(89, 96.5, -2, 4, 1.6, 4.6), b(90, 95.5, 20, 72, 1.6, 10.1),
+                              b(1, 8, 22, 75, 1.6, 7), b(14, 84, 24, 80, 4, 12), b(18, 80, 39, 82, 12, 30), fan])
+
 def build_all():
     parts = build_shell()
-    parts.update(Head=build_head(), ElectronicsDeck=build_deck(), FanMount=build_fan_mount(), CameraMount=build_cam_mount(),
+    parts.update(Head=build_head(), ElectronicsDeck=build_deck(), AirBaffle=build_baffle(), JetsonStand_R=build_stand(STAND_X[0]), JetsonStand_F=build_stand(STAND_X[1]), CameraMount=build_cam_mount(),
                  Visor=visor_place(build_visor()), EndPanel_F=build_end_panel(True), EndPanel_R=build_end_panel(False))
     for n, sx, sy in (("FL", 1, 1), ("FR", 1, -1), ("RL", -1, 1), ("RR", -1, -1)):
         parts["SidePanel_" + n] = build_side_panel(sy, sx)
@@ -405,13 +451,13 @@ def build_all():
 
 def print_pose(name, s):
     s = s.copy(); X, Y = V(1, 0, 0), V(0, 1, 0); O = V(0, 0, 0)
-    if name in ("Body", "FrontScale", "FanMount"):
+    if name in ("Body", "FrontScale"):
         s.rotate(O, X, 180)
     elif name == "RearScale":                                            # raked top flat on the bed
         s.rotate(O, Y, math.degrees(math.atan2(RAKE[1][1] - RAKE[0][1], RAKE[1][0] - RAKE[0][0]))); s.rotate(O, X, 180)
     elif name == "Head":                                                 # nose down on the visor frame
         s.rotate(O, Y, 90 - math.degrees(math.atan2(3.4, 27)))
-    elif name == "CameraMount":
+    elif name in ("CameraMount", "JetsonStand_R", "JetsonStand_F"):
         s.rotate(O, Y, 90)
     elif name.startswith("SidePanel"):
         s.rotate(O, X, 90 if s.BoundBox.Center.y < 0 else -90)
@@ -423,19 +469,21 @@ def print_pose(name, s):
     return s
 
 PALE, DARK = (0.92, 0.91, 0.87), (0.19, 0.20, 0.22)
-COL = dict(RearScale=PALE, FrontScale=PALE, ElectronicsDeck=(0.35, 0.36, 0.38), Visor=(0.03, 0.03, 0.04))
+COL = dict(RearScale=PALE, FrontScale=PALE, ElectronicsDeck=(0.35, 0.36, 0.38), Visor=(0.03, 0.03, 0.04),
+           Ref_Jetson=(0.10, 0.45, 0.20), Ref_Antenna_L=(0.05, 0.05, 0.05), Ref_Antenna_R=(0.05, 0.05, 0.05))
 
 def build(doc, export_dir=None):
     parts = build_all()
-    for n, s in parts.items():
+    ref = dict(Ref_Jetson=build_jetson(), Ref_Antenna_L=build_antenna(1), Ref_Antenna_R=build_antenna(-1))
+    for n, s in list(parts.items()) + list(ref.items()):
         o = doc.addObject("Part::Feature", n); o.Shape = s
         if App.GuiUp:
             o.ViewObject.ShapeColor = COL.get(n, DARK)
         print("%-16s valid=%s solids=%s %.1f cm3" % (n, s.isValid(), [round(q.Volume) for q in s.Solids], s.Volume / 1000), flush=True)
     doc.recompute()
     if export_dir:
-        out = {n: print_pose(n, s) for n, s in parts.items() if n not in ("Visor", "SidePanel_RL", "SidePanel_RR", "EndPanel_R")}
-        out["SidePanel_FL_RR_x2"], out["SidePanel_FR_RL_x2"] = out.pop("SidePanel_FL"), out.pop("SidePanel_FR"); out["EndPanel_x2"] = out.pop("EndPanel_F")
+        out = {n: print_pose(n, s) for n, s in parts.items() if n not in ("Visor", "SidePanel_RL", "SidePanel_RR", "EndPanel_R", "JetsonStand_F")}
+        out["SidePanel_FL_RR_x2"], out["SidePanel_FR_RL_x2"] = out.pop("SidePanel_FL"), out.pop("SidePanel_FR"); out["EndPanel_x2"], out["JetsonStand_x2"] = out.pop("EndPanel_F"), out.pop("JetsonStand_R")
         out["Visor"], out["EyeRing_x2"], out["Deck_Spacer_x10"] = build_visor(), build_ring(), v5["spacer"]()
         for n, s in out.items():
             b = s.optimalBoundingBox(False); s = s.copy(); s.translate(V(-b.XMin, -b.YMin, -b.ZMin))
